@@ -74,4 +74,17 @@ mod tests {
             assert!(!allow_navigation(&url.parse().unwrap()));
         }
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn webview2_origin_can_navigate_to_reader_but_not_publication_documents() {
+        assert!(shell_url(&"http://monterrey.localhost/read/book".parse().unwrap()));
+        for url in [
+            "http://monterrey.localhost/api/books/book/pub/chapter.xhtml",
+            "http://monterrey.localhost:8443/read/book",
+            "http://other.localhost/read/book",
+        ] {
+            assert!(!allow_navigation(&url.parse().unwrap()));
+        }
+    }
 }

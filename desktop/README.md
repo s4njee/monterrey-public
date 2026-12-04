@@ -91,6 +91,36 @@ Password-protected PDFs require an unlocked copy. [Packaged PDF smoke test](spik
 Help ▸ Keyboard Shortcuts (Ctrl+/) lists the shortcuts. On KDE the app turns off the global-menu
 GTK module for itself (it crashes muda's menu bar), so the menu bar is in the window.
 
+### Windows preview
+
+On Windows 11 x64, install stable Rust (MSVC), Node.js 26, and the Visual Studio C++ build tools
+with the Windows SDK. Tauri's MSI build also needs the optional VBSCRIPT Windows feature.
+From the repository root in PowerShell, run:
+
+```powershell
+.\desktop\tools\windows-package.ps1
+```
+
+The unsigned MSI is written to `desktop/target/x86_64-pc-windows-msvc/release/bundle/msi/`.
+The [Desktop Windows preview workflow](../.github/workflows/desktop-windows.yml) runs the same
+build and the Rust tests.
+It runs on relevant pushes to `main` or by manual dispatch and uploads a Windows x64
+artifact containing `monterrey.exe`, the MSI, and SHA-256 checksums.
+It does not modify the macOS and Linux release workflow.
+
+The MSI uses the installed Evergreen WebView2 runtime. If it is missing, the installer tries to
+download the bootstrapper. On a disconnected PC without WebView2, install Microsoft's x64
+[Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download)
+before running the MSI. The reader itself does not need the internet for local books.
+
+On a clean Windows 11 VM, install the MSI, disconnect the network, and copy the
+[reader fixtures](core/tests/fixtures/) to a folder with spaces and non-ASCII characters in its name.
+Open an EPUB, a PDF, a CBZ, and a CBR through Explorer's **Open with** picker, first with
+Monterrey closed and then while it is running. Confirm the existing window receives the next
+book and only one `monterrey.exe` process is running. Turn a page, close and reopen the app,
+then check that it restores the book and the position. Also check drag and drop, a PDF scan,
+and keyboard navigation with Narrator. An unsigned preview may prompt under SmartScreen.
+
 ### GitHub desktop releases
 
 Run **Desktop release** from the repository’s Actions tab to build a universal macOS `.dmg`

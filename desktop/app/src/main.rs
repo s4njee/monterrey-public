@@ -6,7 +6,7 @@
 //!
 //! Files given on the command line or dropped on a window are added to the
 //! library and opened; folders become library folders. A second start hands its
-//! files to the running app (`single.rs`). Without files, the windows open at
+//! files to the running app. Without files, the windows open at
 //! the last quit come back (`windows.rs`), so it opens on the last-read page.
 //!
 //! A Monterrey server can be signed in to from the Server page (D2); its device
@@ -23,6 +23,7 @@ mod pdf_spike;
 #[cfg(feature = "perf")]
 mod perf;
 mod security;
+#[cfg(unix)]
 mod single;
 mod windows;
 
@@ -57,12 +58,12 @@ impl OpenEvents {
     }
 }
 
-/// Launch Services may send Opened before Tauri calls setup.
-#[cfg(target_os = "macos")]
-struct FinderStartup(Mutex<Option<Vec<PathBuf>>>);
+/// Finder and the Windows single-instance plugin can deliver files during startup.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct StartupOpens(Mutex<Option<Vec<PathBuf>>>);
 
-#[cfg(target_os = "macos")]
-impl FinderStartup {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl StartupOpens {
     fn new() -> Self {
         Self(Mutex::new(Some(Vec::new())))
     }
@@ -91,11 +92,20 @@ fn main() {
     keep_menu_in_window();
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // Already running: it opens the files (or comes forward) instead.
+    #[cfg(unix)]
     if single::forward(&args) {
         return;
     }
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder.manage(StartupOpens::new());
+    // Register first so a second process exits before it touches the library.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        app.state::<StartupOpens>().dispatch(app, forwarded_paths(args, &cwd));
+    }));
+    let builder = builder
         .manage(OpenEvents::default())
         .plugin(tauri_plugin_dialog::init())
         .menu(menu::build)
@@ -108,9 +118,6 @@ fn main() {
         });
     #[cfg(feature = "perf")]
     let builder = builder.manage(perf::Perf::default());
-    #[cfg(target_os = "macos")]
-    let builder = builder.manage(FinderStartup::new());
-
     builder
         .setup(move |app| {
             let data = app.path().app_data_dir()?;
@@ -128,11 +135,14 @@ fn main() {
             core.server.set_notify(Box::new(move || library_changed(&handle)));
             core.start_sync();
 
-            let handle = app.handle().clone();
-            single::listen(move |message| opened_elsewhere(&handle, &message.paths));
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                single::listen(move |message| opened_elsewhere(&handle, &message.paths));
+            }
 
-            #[cfg(target_os = "macos")]
-            let args: Vec<_> = args.into_iter().chain(app.state::<FinderStartup>().read_pending()).collect();
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let args: Vec<_> = args.into_iter().chain(app.state::<StartupOpens>().read_pending()).collect();
             let (ids, failed) = core.add_paths(&args);
             for (path, error) in &failed {
                 eprintln!("monterrey: {}: {error}", path.display());
@@ -149,12 +159,12 @@ fn main() {
             for (i, page) in pages.iter().enumerate() {
                 windows::open(app.handle(), (i == 0).then_some("main"), page)?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
-                let finder = app.state::<FinderStartup>();
-                let late = finder.initialized();
+                let opens = app.state::<StartupOpens>();
+                let late = opens.initialized();
                 if !late.is_empty() {
-                    finder.dispatch(app.handle(), late);
+                    opens.dispatch(app.handle(), late);
                 }
             }
             Ok(())
@@ -195,11 +205,35 @@ fn main() {
             RunEvent::Opened { urls } => {
                 let paths: Vec<_> = urls.into_iter().filter_map(|url| url.to_file_path().ok()).collect();
                 if !paths.is_empty() {
-                    app.state::<FinderStartup>().dispatch(app, paths);
+                    app.state::<StartupOpens>().dispatch(app, paths);
                 }
             }
             _ => {}
         });
+}
+
+#[cfg(target_os = "windows")]
+fn forwarded_paths(args: Vec<String>, cwd: &str) -> Vec<PathBuf> {
+    // Explorer generally sends absolute paths. Resolve relative CLI paths
+    // against the second process's working directory, not our own.
+    args.into_iter().skip(1).map(|arg| std::path::Path::new(cwd).join(arg)).collect()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn explorer_and_cli_forward_paths_to_the_running_instance() {
+    let args = [
+        r"C:\Program Files\Monterrey\monterrey.exe",
+        r"Manga 空.cbz",
+        r"D:\PDF\Two pages.pdf",
+        r"\\books\share\Read.epub",
+    ];
+    let books = forwarded_paths(args.map(String::from).to_vec(), r"C:\My Books");
+    assert_eq!(
+        books,
+        [r"C:\My Books\Manga 空.cbz", r"D:\PDF\Two pages.pdf", r"\\books\share\Read.epub"].map(PathBuf::from)
+    );
+    assert!(forwarded_paths(vec![args[0].into()], r"C:\My Books").is_empty());
 }
 
 /// KDE's global menu (`appmenu-gtk-module`, loaded through `GTK_MODULES`)
