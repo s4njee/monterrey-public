@@ -1,0 +1,238 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestMigrationsAndDowngradeRefusal(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.SchemaVersion(ctx)
+	if v < 1 {
+		t.Fatalf("schema version %d", v)
+	}
+	// Pretend a newer server wrote this database.
+	if _, err := s.DB.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (999, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(ctx, file); !errors.Is(err, ErrDowngrade) {
+		t.Fatalf("expected ErrDowngrade, got %v", err)
+	}
+}
+
+// TestBooksRebuildKeepsReadingState runs 0005 (which rebuilds books with foreign
+// keys off) over a database with reading state, and checks nothing cascades away.
+func TestBooksRebuildKeepsReadingState(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := s.SyncLibraries(ctx, map[string]string{"Books": "/books"})
+	id, err := s.SaveBook(ctx, book(libs["Books"], "a.epub", "Middlemarch", "fp1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.CreateUser(ctx, "reader", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO user_books (user_id, book_id, status, total_progression) VALUES (?, ?, 'reading', 0.5)`,
+		`INSERT INTO sync_items (user_id, book_id, kind, item_id, updated_at, payload) VALUES (?, ?, 'highlight', 'h1', 1, '{}')`,
+	} {
+		if _, err := s.DB.ExecContext(ctx, q, u.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Apply 0005 again on the next open.
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version >= 5`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(ctx, file); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	for table, want := range map[string]int{"user_books": 1, "sync_items": 1, "books": 1} {
+		_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n)
+		if n != want {
+			t.Errorf("%s has %d rows after the rebuild, want %d", table, n, want)
+		}
+	}
+	var fk int
+	_ = s.DB.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk)
+	if fk != 1 {
+		t.Error("foreign keys were left off")
+	}
+	pdf := book(libs["Books"], "b.pdf", "A Field Guide", "fp2")
+	pdf.Format = "pdf"
+	if _, err := s.SaveBook(ctx, pdf); err != nil {
+		t.Fatalf("saving a PDF: %v", err)
+	}
+	// Deleting a book still cascades.
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM books WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_books`).Scan(&n)
+	if n != 0 {
+		t.Error("foreign keys don't cascade after the rebuild")
+	}
+}
+
+func book(lib int64, path, title, fp string) *Book {
+	return &Book{LibraryID: lib, RelPath: path, Format: "epub", Size: 10, MTime: 1, Fingerprint: fp,
+		Title: title, SortTitle: title, Authors: []Author{{Name: "George Eliot", Sort: "Eliot, George"}}, SortAuthor: "Eliot, George",
+		ReadingDirection: "ltr"}
+}
+
+func TestBooksLifecycle(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	now := time.Unix(1_800_000_000, 0)
+	s.SetClock(func() time.Time { return now })
+
+	libs, err := s.SyncLibraries(ctx, map[string]string{"Books": "/books", "Comics": "/comics"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	books, comics := libs["Books"], libs["Comics"]
+
+	id1, err := s.SaveBook(ctx, book(books, "a/middlemarch.epub", "Middlemarch", "fp1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveBook(ctx, book(books, "persuasion.epub", "Persuasion", "fp2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveBook(ctx, book(comics, "issue1.cbz", "Issue One", "fp3")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-saving the same path keeps the id.
+	again, _ := s.SaveBook(ctx, book(books, "a/middlemarch.epub", "Middlemarch", "fp1"))
+	if again != id1 {
+		t.Fatalf("id changed on update: %s -> %s", id1, again)
+	}
+
+	// A user, their state, and search.
+	u, err := s.CreateFirstAdmin(ctx, "ada", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateFirstAdmin(ctx, "bob", "hash"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second first-admin: %v", err)
+	}
+	reading := "reading"
+	if err := s.SetUserBook(ctx, u.ID, id1, &reading, true, true); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ListBooks(ctx, ListOptions{UserID: u.ID, Status: "reading"})
+	if err != nil || res.Total != 1 || res.Books[0].ID != id1 || res.Books[0].State.Status != "reading" {
+		t.Fatalf("status filter: %+v %v", res, err)
+	}
+	res, _ = s.ListBooks(ctx, ListOptions{UserID: u.ID, Query: "midd"})
+	if res.Total != 1 || res.Books[0].Title != "Middlemarch" {
+		t.Fatalf("search prefix: %+v", res)
+	}
+	res, _ = s.ListBooks(ctx, ListOptions{UserID: u.ID, Query: "eliot"})
+	if res.Total != 3 {
+		t.Fatalf("author search: total %d", res.Total)
+	}
+	cr, _ := s.ContinueReading(ctx, u.ID)
+	if cr == nil || cr.ID != id1 {
+		t.Fatalf("continue reading: %+v", cr)
+	}
+
+	// Pagination.
+	page1, _ := s.ListBooks(ctx, ListOptions{UserID: u.ID, Sort: "title", Limit: 2})
+	page2, _ := s.ListBooks(ctx, ListOptions{UserID: u.ID, Sort: "title", Limit: 2, Cursor: page1.NextCursor})
+	if len(page1.Books) != 2 || page1.NextCursor == "" || len(page2.Books) != 1 || page2.NextCursor != "" {
+		t.Fatalf("pagination: %d/%q then %d/%q", len(page1.Books), page1.NextCursor, len(page2.Books), page2.NextCursor)
+	}
+
+	// Library restriction.
+	if err := s.UpdateUser(ctx, u.ID, true, false, []int64{comics}); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = s.ListBooks(ctx, ListOptions{UserID: u.ID})
+	if res.Total != 1 || res.Books[0].Title != "Issue One" {
+		t.Fatalf("restricted list: %+v", res)
+	}
+	if _, err := s.BookForUser(ctx, u.ID, id1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restricted book should be hidden: %v", err)
+	}
+	_ = s.UpdateUser(ctx, u.ID, true, false, []int64{})
+
+	// Move: file disappears, reappears elsewhere with the same fingerprint -> same id.
+	if err := s.MarkMissing(ctx, []string{id1}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := s.BookForUser(ctx, u.ID, id1); b != nil {
+		t.Fatal("missing book should not be listed")
+	}
+	moved, _ := s.SaveBook(ctx, book(books, "classics/middlemarch.epub", "Middlemarch", "fp1"))
+	if moved != id1 {
+		t.Fatalf("move lost identity: %s -> %s", id1, moved)
+	}
+	b, _ := s.BookForUser(ctx, u.ID, id1)
+	if b == nil || b.RelPath != "classics/middlemarch.epub" || b.State.Status != "reading" {
+		t.Fatalf("moved book: %+v", b)
+	}
+
+	// Purge after grace.
+	_ = s.MarkMissing(ctx, []string{id1})
+	now = now.Add(48 * time.Hour)
+	purged, _ := s.PurgeMissing(ctx, now.Add(-24*time.Hour).Unix())
+	if len(purged) != 1 || purged[0] != id1 {
+		t.Fatalf("purged %v", purged)
+	}
+	if _, err := s.Book(ctx, id1); !errors.Is(err, ErrNotFound) {
+		t.Fatal("purged book still present")
+	}
+}
+
+func TestTokens(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	u, _ := s.CreateUser(ctx, "ada", "h", false)
+	if _, err := s.CreateUser(ctx, "ADA", "h", false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("usernames should be case-insensitive unique: %v", err)
+	}
+	tok, _ := s.CreateToken(ctx, u.ID, "device", "hash1", "Pixel", "android", nil)
+	if got, _, err := s.Authenticate(ctx, "hash1"); err != nil || got.ID != u.ID {
+		t.Fatalf("authenticate: %v", err)
+	}
+	if err := s.RevokeToken(ctx, u.ID, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Authenticate(ctx, "hash1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("revoked token still works")
+	}
+	_, _ = s.CreateToken(ctx, u.ID, "device", "hash2", "Pixel", "android", nil)
+	_ = s.UpdateUser(ctx, u.ID, false, true, nil) // disable
+	if _, _, err := s.Authenticate(ctx, "hash2"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("disabled user's token still works")
+	}
+}

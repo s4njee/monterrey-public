@@ -1,0 +1,143 @@
+{
+  "book": "Middlemarch",
+  "engine": "readium ts-toolkit",
+  "positions": [
+    {
+      "target": 0.02,
+      "saved": {
+        "href": "epub/text/chapter-2.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0,
+          "totalProgression": 0.01985981308411215,
+          "position": 18
+        }
+      },
+      "restored": {
+        "href": "epub/text/chapter-2.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0,
+          "totalProgression": 0.01985981308411215,
+          "position": 18
+        }
+      },
+      "reopenMs": 103,
+      "sameHref": true,
+      "positionDelta": 0,
+      "progressionDelta": 0
+    },
+    {
+      "target": 0.2,
+      "saved": {
+        "href": "epub/text/chapter-16.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.7333333333333333,
+          "totalProgression": 0.1985981308411215,
+          "position": 171
+        }
+      },
+      "restored": {
+        "href": "epub/text/chapter-16.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.7333333333333333,
+          "totalProgression": 0.1985981308411215,
+          "position": 171
+        }
+      },
+      "reopenMs": 115,
+      "sameHref": true,
+      "positionDelta": 0,
+      "progressionDelta": 0
+    },
+    {
+      "target": 0.45,
+      "saved": {
+        "href": "epub/text/chapter-37.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.875,
+          "totalProgression": 0.44742990654205606,
+          "position": 384
+        }
+      },
+      "restored": {
+        "href": "epub/text/chapter-37.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.875,
+          "totalProgression": 0.44742990654205606,
+          "position": 384
+        }
+      },
+      "reopenMs": 116,
+      "sameHref": true,
+      "positionDelta": 0,
+      "progressionDelta": 0
+    },
+    {
+      "target": 0.7,
+      "saved": {
+        "href": "epub/text/chapter-58.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.5714285714285714,
+          "totalProgression": 0.697429906542056,
+          "position": 598
+        }
+      },
+      "restored": {
+        "href": "epub/text/chapter-58.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.5416666666666666,
+          "totalProgression": 0.697429906542056,
+          "position": 598
+        }
+      },
+      "reopenMs": 112,
+      "sameHref": true,
+      "positionDelta": 0,
+      "progressionDelta": -0.0298
+    },
+    {
+      "target": 0.95,
+      "saved": {
+        "href": "epub/text/chapter-81.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.8461538461538461,
+          "totalProgression": 0.947429906542056,
+          "position": 812
+        }
+      },
+      "restored": {
+        "href": "epub/text/chapter-81.xhtml",
+        "type": "application/xhtml+xml",
+        "locations": {
+          "fragments": [],
+          "progression": 0.8181818181818182,
+          "totalProgression": 0.947429906542056,
+          "position": 812
+        }
+      },
+      "reopenMs": 118,
+      "sameHref": true,
+      "positionDelta": 0,
+      "progressionDelta": -0.028
+    }
+  ],
+  "firstLoadMs": 145,
+  "totalPositions": 856
+}

@@ -1,0 +1,20 @@
+/* Injected into EPUB content frames by the web reader so books can use the bundled fonts. */
+@font-face {
+  font-family: 'Literata';
+  src: url('Literata.ttf') format('truetype');
+  font-weight: 200 900;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Literata';
+  src: url('Literata-Italic.ttf') format('truetype');
+  font-weight: 200 900;
+  font-style: italic;
+}
+/* Reading-font choices in the settings sheet. */
+@font-face { font-family: 'Newsreader'; src: url('Newsreader.ttf') format('truetype'); font-weight: 200 800; font-style: normal; }
+@font-face { font-family: 'Newsreader'; src: url('Newsreader-Italic.ttf') format('truetype'); font-weight: 200 800; font-style: italic; }
+@font-face { font-family: 'Source Serif 4'; src: url('SourceSerif4.ttf') format('truetype'); font-weight: 200 900; font-style: normal; }
+@font-face { font-family: 'Source Serif 4'; src: url('SourceSerif4-Italic.ttf') format('truetype'); font-weight: 200 900; font-style: italic; }
+@font-face { font-family: 'Atkinson Hyperlegible Next'; src: url('AtkinsonHyperlegibleNext.ttf') format('truetype'); font-weight: 200 800; font-style: normal; }
+@font-face { font-family: 'Atkinson Hyperlegible Next'; src: url('AtkinsonHyperlegibleNext-Italic.ttf') format('truetype'); font-weight: 200 800; font-style: italic; }

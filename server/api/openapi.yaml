@@ -1,0 +1,960 @@
+openapi: 3.1.0
+info:
+  title: Monterrey API
+  version: "1"
+  description: |
+    Library, reading-state and admin API for the Monterrey ebook/comic server.
+
+    **Authentication.** Mobile apps sign in with `client: device` and send
+    `Authorization: Bearer <token>`. The web app signs in with `client: web` and
+    gets an HttpOnly `monterrey_session` cookie; cookie-authenticated writes
+    must send the header `X-Monterrey-CSRF: 1`.
+
+    Errors are `{"error": "message"}` with a 4xx/5xx status.
+
+    `server/internal/httpapi` checks in a test that every route here exists in the
+    server, and the other way round.
+servers:
+  - url: /
+security:
+  - bearer: []
+  - session: []
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Liveness probe
+      security: []
+      responses:
+        "200": { description: "`ok`", content: { text/plain: {} } }
+  /api/info:
+    get:
+      operationId: getInfo
+      summary: Server identity and API version (checked by clients on connect)
+      security: []
+      responses:
+        "200":
+          description: Info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string, const: monterrey }
+                  version: { type: string }
+                  apiVersion: { type: integer }
+                  allowRegistration: { type: boolean }
+
+  /api/setup:
+    get:
+      operationId: getSetupStatus
+      summary: Whether first-run setup is needed (no users yet)
+      security: []
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema: { type: object, properties: { needsSetup: { type: boolean } } }
+    post:
+      operationId: setup
+      summary: Create the first admin and sign in
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Login" }
+      responses:
+        "201": { $ref: "#/components/responses/Login" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: Setup already complete, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/auth/login:
+    post:
+      operationId: login
+      summary: Sign in (rate-limited to 5 failures/minute per IP and username)
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Login" }
+      responses:
+        "200": { $ref: "#/components/responses/Login" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { description: Too many attempts; see Retry-After, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/auth/register:
+    post:
+      operationId: register
+      summary: Self-registration (only when MONTERREY_ALLOW_REGISTRATION=true)
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Login" }
+      responses:
+        "201": { $ref: "#/components/responses/Login" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current session or device token
+      responses:
+        "204": { description: Signed out }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /api/me:
+    get:
+      operationId: getMe
+      summary: Current user and per-status book counts
+      responses:
+        "200":
+          description: Me
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  counts: { $ref: "#/components/schemas/StatusCounts" }
+                  readingSpeed:
+                    type: object
+                    properties:
+                      wordsPerMinute: { type: number }
+                      samples: { type: integer }
+                      measured: { type: boolean, description: False while the 250 wpm default is in use }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/me/password:
+    post:
+      operationId: changePassword
+      summary: Change password (revokes all sessions and devices, including this one; sign in again with the new password)
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [current, new], properties: { current: { type: string }, new: { type: string, minLength: 10 } } }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" } # the current password is wrong
+        "429": { description: Too many wrong attempts; see Retry-After }
+  /api/me/devices:
+    get:
+      operationId: listDevices
+      summary: Active sessions and device tokens
+      responses:
+        "200":
+          description: Devices
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Device" } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/me/devices/{id}:
+    delete:
+      operationId: revokeDevice
+      summary: Revoke a session or device
+      parameters: [{ $ref: "#/components/parameters/IntID" }]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/me/settings:
+    get:
+      operationId: getSettings
+      summary: The reading settings the user chose, shared by their devices (empty until first saved)
+      description: |
+        Only values the reader chose are returned; any other setting follows the defaults in
+        design/reading-settings.json (format version 2). Stored settings from before version 2
+        are converted when read.
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+        "401": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putSettings
+      summary: Save the reading settings the user chose; last write wins by updatedAt
+      description: |
+        Send every value the reader chose with `version: 2`; a value left out follows the default
+        again. Requests without a version are the older format, which stored every value: values
+        equal to the old defaults are dropped and the old text-size and margin steps are mapped.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settings, updatedAt]
+              properties:
+                settings: { $ref: "#/components/schemas/ReaderSettings" }
+                version: { type: integer, enum: [2], description: Omit only for the older format }
+                updatedAt: { type: integer, description: Client time in Unix ms }
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/me/reading-speed:
+    post:
+      operationId: postReadingSpeed
+      summary: Record page-dwell samples; returns the learned reading speed
+      description: |
+        Each sample is the words on the pages just read and the seconds spent.
+        Samples under 3 s or over 5 min, or outside 60–1,200 wpm, are dropped.
+        The speed is the median of the last 200 samples, or 250 wpm until there are 10.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                samples:
+                  type: array
+                  maxItems: 500
+                  items: { type: object, properties: { words: { type: number }, seconds: { type: number } } }
+      responses:
+        "200":
+          description: Speed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+                  wordsPerMinute: { type: number }
+                  samples: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/libraries:
+    get:
+      operationId: listLibraries
+      summary: Libraries the user can access
+      responses:
+        "200":
+          description: Libraries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, properties: { id: { type: integer }, name: { type: string }, books: { type: integer } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/home:
+    get:
+      operationId: getHome
+      summary: Library screen in one call (continue-reading card, shelf, counts)
+      responses:
+        "200":
+          description: Home
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  continueReading:
+                    oneOf:
+                      - type: "null"
+                      - type: object
+                        properties:
+                          book: { $ref: "#/components/schemas/BookSummary" }
+                          chapter: { type: string, description: 'e.g. "Book II · XI"' }
+                          minutesLeftInChapter: { type: integer }
+                  shelf: { type: array, items: { $ref: "#/components/schemas/BookSummary" } }
+                  counts: { $ref: "#/components/schemas/StatusCounts" }
+                  total: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/collections:
+    get:
+      operationId: listCollections
+      summary: List the reader's collections and visible book counts
+      responses:
+        "200":
+          description: Collections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, books]
+                  properties:
+                    name: { type: string }
+                    books: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /api/sync:
+    get:
+      operationId: syncChanges
+      summary: Read the current revisions changed after a cursor
+      parameters:
+        - { name: since, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: A page of changes in cursor order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, nextCursor, hasMore]
+                properties:
+                  changes: { type: array, items: { $ref: "#/components/schemas/SyncItem" } }
+                  nextCursor: { type: integer }
+                  hasMore: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/books:
+    get:
+      operationId: listBooks
+      summary: List books (present files only, filtered to the user's libraries)
+      parameters:
+        - { name: collection, in: query, schema: { type: string }, description: Exact collection name }
+        - { name: status, in: query, schema: { type: string, enum: [reading, want, finished] } }
+        - { name: library, in: query, schema: { type: integer } }
+        - { name: q, in: query, description: "Prefix search over title, author and series", schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [recent, added, title, author, progress], default: recent } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 500 } }
+      responses:
+        "200":
+          description: Page of books
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/BookSummary" } }
+                  total: { type: integer }
+                  nextCursor: { type: string, description: Empty on the last page }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/books/{id}:
+    get:
+      operationId: getBook
+      summary: Book detail with contents mapped to reading positions
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BookDetail" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/state:
+    put:
+      operationId: setBookState
+      summary: Set reading status and/or mark as opened
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [reading, want, finished, ""], description: Empty clears; omit to keep }
+                opened: { type: boolean }
+                updatedAt: { type: integer, description: "Client Unix milliseconds. Omit for a server-clock write." }
+      responses:
+        "200": { description: New state, content: { application/json: { schema: { $ref: "#/components/schemas/BookState" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/progress:
+    get:
+      operationId: getProgress
+      summary: Read the last accepted reading position
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Progress" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setProgress
+      summary: Save a newer position and return the winning position
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [locator, totalProgression, updatedAt]
+              properties:
+                locator: { type: object }
+                totalProgression: { type: number, minimum: 0, maximum: 1 }
+                updatedAt: { type: integer, description: Client Unix milliseconds }
+                deviceId: { type: integer, description: The authenticated token id }
+      responses:
+        "200": { $ref: "#/components/responses/Progress" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/books/{id}/highlights:
+    get:
+      operationId: getHighlights
+      summary: Read highlight revisions for an EPUB, including deletions
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      responses:
+        "200":
+          description: Highlight records
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/SyncItem" } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/books/{id}/highlights/{highlightId}:
+    put:
+      operationId: putHighlight
+      summary: Save a highlight or its deletion marker and return the winning revision
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - { name: highlightId, in: path, required: true, schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,80}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [updatedAt]
+              properties:
+                updatedAt: { type: integer, description: Client Unix milliseconds }
+                locator: { type: object, description: "Required for active highlights, with selected text in text.highlight" }
+                note: { type: string }
+                color: { type: string, enum: [paper, rose, sage, lavender], default: paper }
+                deleted: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/SyncItem" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/books/{id}/collection:
+    put:
+      operationId: setCollectionMembership
+      summary: Add or remove this book in a named collection
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, updatedAt]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                updatedAt: { type: integer, description: Client Unix milliseconds }
+                deleted: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/SyncItem" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/books/{id}/cover:
+    get:
+      operationId: getCover
+      summary: Cover thumbnail (JPEG). 404 when the book has no cover.
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - { name: size, in: query, schema: { type: string, enum: [sm, md], default: sm } }
+      responses:
+        "200": { description: Image, content: { image/jpeg: {} } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/file:
+    get:
+      operationId: getFile
+      summary: Original file, with Range support for resumable downloads
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - name: as
+          in: query
+          description: >-
+            "cbz" sends a comic as a ZIP of its pages, for apps that read comics as ZIPs. A CBR is
+            repacked as it is sent (no Range support or length); a CBZ is sent as it is. An issue of
+            an archive that holds several is always sent this way, with only its own pages.
+          schema: { type: string, enum: [cbz] }
+      responses:
+        "200":
+          description: File
+          content: { application/epub+zip: {}, application/vnd.comicbook+zip: {}, application/vnd.comicbook-rar: {}, application/pdf: {} }
+        "206": { description: Partial content }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/pages:
+    get:
+      operationId: listPages
+      summary: Page list of a comic or PDF
+      description: >-
+        A comic's pages have `href` and `url` (the image). A PDF's pages have only their size, in
+        points; readers draw them from the file. PDF positions are page numbers, saved as a locator
+        with href `publication.pdf`, `position` and fragment `page=N`.
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      responses:
+        "200":
+          description: Pages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  readingDirection: { type: string, enum: [ltr, rtl] }
+                  pages:
+                    type: array
+                    items: { type: object, properties: { index: { type: integer }, href: { type: string, description: Archive entry name (comics) }, width: { type: integer }, height: { type: integer }, spread: { type: boolean }, url: { type: string, description: Comics only } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/pages/{n}:
+    get:
+      operationId: getPage
+      summary: One comic page (not PDFs); ?w= resizes (rounded up to 160 px steps, JPEG, cached)
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - { name: n, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: w, in: query, schema: { type: integer, maximum: 4096 } }
+      responses:
+        "200": { description: Image, content: { image/*: {} } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/search:
+    get:
+      operationId: searchBook
+      summary: Find text in an EPUB; results are Readium Locators with text context
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 2, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 500 } }
+      responses:
+        "200":
+          description: Matches in reading order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  total: { type: integer }
+                  truncated: { type: boolean }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        chapter: { type: string }
+                        locator: { type: object, description: "Readium Locator with locations and text {before, highlight, after}" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/pub/manifest.json:
+    get:
+      operationId: getManifest
+      summary: EPUB as a Readium Web Publication Manifest (web reader)
+      parameters: [{ $ref: "#/components/parameters/BookID" }]
+      responses:
+        "200": { description: RWPM, content: { application/webpub+json: {} } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/books/{id}/pub/{path}:
+    get:
+      operationId: getResource
+      summary: A resource of the web publication, or ~readium/positions.json
+      parameters:
+        - { $ref: "#/components/parameters/BookID" }
+        - { name: path, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Resource }
+        "404": { description: Not found }
+
+  /api/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: All users (admin)
+      responses:
+        "200": { description: Users, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/User" } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: adminCreateUser
+      summary: Create a user (admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                isAdmin: { type: boolean }
+                libraryIds: { type: array, items: { type: integer }, description: Libraries the user can see; empty or missing = all }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/users/{id}:
+    patch:
+      operationId: adminUpdateUser
+      summary: Update admin/disabled flags and library access (admin). Disabling revokes tokens.
+      parameters: [{ $ref: "#/components/parameters/IntID" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isAdmin: { type: boolean }
+                disabled: { type: boolean }
+                libraryIds: { type: array, items: { type: integer }, description: Empty = all libraries }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { description: Would leave no admin }
+    delete:
+      operationId: adminDeleteUser
+      summary: Delete a user (admin)
+      parameters: [{ $ref: "#/components/parameters/IntID" }]
+      responses:
+        "204": { description: Deleted }
+        "409": { description: Would leave no admin }
+  /api/admin/users/{id}/password:
+    post:
+      operationId: adminSetPassword
+      summary: Reset a user's password (admin); revokes their tokens
+      parameters: [{ $ref: "#/components/parameters/IntID" }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [password], properties: { password: { type: string } } }
+      responses:
+        "204": { description: Reset }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/libraries:
+    get:
+      operationId: adminListLibraries
+      summary: Libraries with scan status and counts (admin)
+      responses:
+        "200":
+          description: Libraries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    name: { type: string }
+                    root: { type: string, description: "The library's folders, separated by \"; \"" }
+                    scanStartedAt: { type: integer }
+                    scanFinishedAt: { type: integer }
+                    scanError: { type: string }
+                    books: { type: integer, description: Present books, not counting duplicates }
+                    missing: { type: integer }
+                    errors: { type: integer }
+                    undated: { type: integer, description: Comics with no cover date }
+                    duplicates: { type: integer, description: "Copies of a comic issue that's listed once, under another copy" }
+                    writable: { type: boolean, description: Present for the configured Uploads library }
+                    scan:
+                      type: object
+                      description: Present while the library is being scanned
+                      properties:
+                        phase: { type: string, enum: [finding, reading], description: Finding files, then reading new and changed ones }
+                        found: { type: integer, description: Books found so far }
+                        read: { type: integer, description: New and changed books read so far }
+                        total: { type: integer, description: New and changed books to read, once found }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/libraries/{id}/undated:
+    get:
+      operationId: adminUndatedComics
+      summary: A library's comics with no cover date (admin), up to 1,000
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: Undated comics, by path
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        title: { type: string }
+                        path: { type: string }
+                        part: { type: string, description: The issue's folder in an archive of several }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/uploads:
+    post:
+      operationId: adminUploadBook
+      summary: Upload and index an EPUB, CBZ or PDF (admin)
+      description: Accepts files up to 512 MiB. The new book is available when the request completes.
+      parameters:
+        - name: filename
+          in: query
+          required: true
+          schema: { type: string }
+          description: Base filename with an EPUB, CBZ or PDF extension.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: Book indexed in Uploads
+          headers:
+            Location:
+              schema: { type: string }
+              description: Book details API path.
+          content:
+            application/json:
+              schema: { type: object, required: [id], properties: { id: { type: string } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "507": { description: The server's disk is short of space (MONTERREY_MIN_FREE), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/admin/scan:
+    post:
+      operationId: adminScan
+      summary: Start a rescan in the background (admin)
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { libraryId: { type: integer, description: Omit or 0 for all } } }
+      responses:
+        "202": { description: Started }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/errors:
+    get:
+      operationId: adminListErrors
+      summary: Files that could not be read (admin)
+      responses:
+        "200":
+          description: Errors
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, properties: { library: { type: string }, path: { type: string }, error: { type: string }, seenAt: { type: integer } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/status:
+    get:
+      operationId: adminStatus
+      summary: Server version, disk space, page cache and backups, with warnings (admin)
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  startedAt: { type: integer }
+                  schema: { type: integer, description: Database schema version }
+                  databaseSize: { type: integer, description: Bytes, with the WAL }
+                  minFree: { type: integer, description: Bytes kept free (MONTERREY_MIN_FREE) }
+                  disks:
+                    type: array
+                    items: { type: object, properties: { name: { type: string }, path: { type: string }, free: { type: integer }, total: { type: integer }, low: { type: boolean } } }
+                  pageCache: { type: object, properties: { size: { type: integer }, limit: { type: integer } } }
+                  backups:
+                    nullable: true
+                    type: object
+                    properties:
+                      dir: { type: string }
+                      interval: { type: integer, description: Seconds; 0 = scheduled backups off }
+                      keep: { type: integer }
+                      count: { type: integer }
+                      last: { $ref: "#/components/schemas/Backup" }
+                      lastError: { type: string }
+                      stale: { type: boolean }
+                  warnings: { type: array, items: { type: string } }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/backups:
+    post:
+      operationId: adminBackup
+      summary: Back up the database now (admin)
+      responses:
+        "201": { description: Made, content: { application/json: { schema: { $ref: "#/components/schemas/Backup" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: Device token from login with client=device }
+    session: { type: apiKey, in: cookie, name: monterrey_session }
+  parameters:
+    BookID: { name: id, in: path, required: true, schema: { type: string } }
+    IntID: { name: id, in: path, required: true, schema: { type: integer } }
+  requestBodies:
+    Login:
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, password]
+            properties:
+              username: { type: string, pattern: "^[A-Za-z0-9._-]{2,32}$" }
+              password: { type: string, minLength: 10 }
+              client: { type: string, enum: [web, device], default: web }
+              deviceName: { type: string }
+              platform: { type: string }
+  responses:
+    SyncItem:
+      description: Stored revision of a book state, highlight, or collection membership
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SyncItem" }
+    Progress:
+      description: Winning reading position
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Progress" }
+    Login:
+      description: Signed in. Web clients get a session cookie; device clients get `token`.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              user: { $ref: "#/components/schemas/User" }
+              token: { type: string }
+              device: { $ref: "#/components/schemas/Device" }
+    Settings:
+      description: Settings in effect
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              settings: { $ref: "#/components/schemas/ReaderSettings" }
+              version: { type: integer, enum: [2] }
+              updatedAt: { type: integer, description: Unix ms; 0 = never saved }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Backup:
+      type: object
+      nullable: true
+      properties:
+        name: { type: string }
+        size: { type: integer }
+        createdAt: { type: integer }
+    Error:
+      type: object
+      properties: { error: { type: string } }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        isAdmin: { type: boolean }
+        disabled: { type: boolean }
+        createdAt: { type: integer }
+        libraryIds: { type: array, items: { type: integer } }
+    Device:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [device, session] }
+        name: { type: string }
+        platform: { type: string }
+        createdAt: { type: integer }
+        lastUsedAt: { type: integer }
+        expiresAt: { type: integer }
+        current: { type: boolean }
+    ReaderSettings:
+      type: object
+      description: Values the reader chose; absent values follow design/reading-settings.json.
+      additionalProperties: false
+      properties:
+        pageTheme: { type: string, enum: [auto, paper, sepia, dusk, night], default: auto }
+        warmth: { type: number, minimum: 0, maximum: 1, default: 0 }
+        textSize:
+          type: integer
+          minimum: 0
+          maximum: 10
+          description: Step into 13–36 px; when absent, the step nearest 19 px × the device's system text scale
+        font: { type: string, enum: [literata, newsreader, sourceSerif, atkinson, publisher], default: literata }
+        layout: { type: string, enum: [paged, scroll], default: paged }
+        lineHeight: { type: number, minimum: 1.2, maximum: 2.2, default: 1.65 }
+        margins: { type: string, enum: [narrow, normal, wide], default: normal, description: "Target line length: about 80, 66 or 55 characters" }
+        justify: { type: boolean, default: true }
+        hyphens: { type: boolean, default: true }
+        publisherStyles: { type: boolean, default: false }
+    StatusCounts:
+      type: object
+      properties: { reading: { type: integer }, want: { type: integer }, finished: { type: integer } }
+    SyncItem:
+      type: object
+      required: [seq, bookId, kind, id, updatedAt, value]
+      properties:
+        seq: { type: integer }
+        bookId: { type: string }
+        kind: { type: string, enum: [book, highlight, collection] }
+        id: { type: string, description: "Highlight id, collection name, or empty for book state" }
+        updatedAt: { type: integer }
+        value: { type: object, description: "BookState, highlight fields, or collection membership. A deleted value marks a deletion." }
+    Progress:
+      type: object
+      properties:
+        locator: { type: object }
+        totalProgression: { type: number }
+        progressUpdatedAt: { type: integer, description: Client Unix milliseconds }
+        receivedAt: { type: integer, description: Server Unix milliseconds }
+        deviceId: { type: integer }
+        deviceName: { type: string }
+    BookState:
+      type: object
+      properties:
+        status: { type: string, enum: [reading, want, finished, ""] }
+        statusUpdatedAt: { type: integer }
+        openedUpdatedAt: { type: integer }
+        progressUpdatedAt: { type: integer }
+        receivedAt: { type: integer }
+        deviceId: { type: integer }
+        deviceName: { type: string }
+        totalProgression: { type: number }
+        lastOpenedAt: { type: [integer, "null"] }
+        locator: { type: object, description: Readium Locator }
+    BookSummary:
+      type: object
+      properties:
+        id: { type: string }
+        format: { type: string, enum: [epub, cbz, cbr, pdf] }
+        title: { type: string }
+        subtitle: { type: string }
+        authors: { type: array, items: { type: string } }
+        series: { type: string }
+        seriesIndex: { type: number }
+        year: { type: integer, description: "Publication year; a comic's cover year" }
+        month: { type: integer, minimum: 1, maximum: 12, description: "A comic's cover month, when known" }
+        pageCount: { type: integer, description: Readium positions (EPUB) or pages (CBZ) }
+        readingDirection: { type: string, enum: [ltr, rtl] }
+        layout:
+          type: string
+          enum: [fixed]
+          description: >-
+            Set for fixed-layout (pre-paginated) EPUBs, whose pages are shown at the publisher's
+            size: one position per page, pages left rather than minutes. Absent for reflowable books.
+        libraryId: { type: integer }
+        cover:
+          description: Null when there is no cover art (draw a typographic placeholder)
+          oneOf:
+            - type: "null"
+            - type: object
+              properties: { small: { type: string }, medium: { type: string } }
+        state: { $ref: "#/components/schemas/BookState" }
+    BookDetail:
+      allOf:
+        - $ref: "#/components/schemas/BookSummary"
+        - type: object
+          properties:
+            description: { type: string }
+            language: { type: string }
+            publisher: { type: string }
+            identifiers: { type: array, items: { type: string } }
+            wordCount: { type: integer }
+            printPageCount: { type: integer }
+            minutesLeft: { type: integer, description: At 250 words per minute; 0 for comics and PDFs }
+            highlights: { type: integer }
+            contents:
+              type: array
+              items:
+                type: object
+                properties:
+                  title: { type: string }
+                  href: { type: string }
+                  level: { type: integer }
+                  startPosition: { type: integer }
+                  pages: { type: integer }
+                  state: { type: string, enum: [read, current, unread] }
+            file:
+              type: object
+              description: >-
+                The book's file. For an issue of a comic archive that holds several, the issue's
+                folder name (as a .cbz) and the size of its pages.
+              properties: { name: { type: string }, size: { type: integer }, library: { type: string } }
+            links: { type: object, additionalProperties: { type: string }, description: "file, manifest (EPUB) or pages (CBZ)" }

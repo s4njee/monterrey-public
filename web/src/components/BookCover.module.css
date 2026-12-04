@@ -1,0 +1,91 @@
+.cover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  aspect-ratio: 2 / 3;
+  flex: none;
+}
+
+.art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Inset spine shadow sits above the art. */
+.cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.grid {
+  width: 100%;
+  padding: 10px;
+  border-radius: var(--radius-cover-grid);
+  box-shadow: 0 4px 10px rgba(60, 30, 10, 0.15);
+}
+.grid::after {
+  box-shadow: inset 3px 0 0 rgba(0, 0, 0, 0.15);
+}
+.grid .title {
+  font: 500 13px/1.15 var(--font-serif);
+}
+.grid .author {
+  font: 400 8px var(--font-sans);
+  letter-spacing: 0.1em;
+  opacity: 0.8;
+}
+
+.card {
+  width: 110px;
+  aspect-ratio: 110 / 162;
+  padding: 14px 12px;
+  border-radius: var(--radius-cover-card);
+  box-shadow: var(--shadow-cover-card);
+}
+.card .title {
+  font: 500 16px/1.1 var(--font-serif);
+}
+.card .author {
+  font: 400 9px var(--font-sans);
+  letter-spacing: 0.12em;
+  opacity: 0.8;
+}
+
+.hero {
+  width: 190px;
+  aspect-ratio: 190 / 284;
+  padding: 22px 18px;
+  border-radius: var(--radius-cover-hero);
+  box-shadow: var(--shadow-cover-hero);
+}
+.hero .title {
+  font: 500 28px/1.05 var(--font-serif);
+}
+.hero .author {
+  font: 400 10px var(--font-sans);
+  letter-spacing: 0.14em;
+  opacity: 0.85;
+}
+
+.title {
+  hyphens: auto;
+  overflow-wrap: anywhere;
+}
+.author {
+  text-transform: uppercase;
+}
+.rule {
+  width: 28px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.6;
+  margin-bottom: 10px;
+}

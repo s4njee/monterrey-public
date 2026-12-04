@@ -1,0 +1,254 @@
+/* GENERATED from design/tokens.json by tools/gen_tokens.dart. Do not edit. */
+
+:root {
+  --font-serif: 'Literata', Georgia, serif;
+  --font-sans: 'DM Sans', system-ui, sans-serif;
+  --space-gutter-page: 40px;
+  --space-gutter-reading: 76px;
+  --space-gutter-nav: 32px;
+  --space-gutter-status: 28px;
+  --space-s6: 6px;
+  --space-s8: 8px;
+  --space-s10: 10px;
+  --space-s12: 12px;
+  --space-s14: 14px;
+  --space-s16: 16px;
+  --space-s18: 18px;
+  --space-s22: 22px;
+  --space-s24: 24px;
+  --space-s28: 28px;
+  --space-s30: 30px;
+  --space-s34: 34px;
+  --space-s52: 52px;
+  --radius-bar: 2px;
+  --radius-cover-grid: 3px 6px 6px 3px;
+  --radius-cover-card: 4px 8px 8px 4px;
+  --radius-cover-hero: 4px 10px 10px 4px;
+  --radius-swatch: 12px;
+  --radius-control: 14px;
+  --radius-card: 18px;
+  --radius-icon-button: 20px;
+  --radius-sheet: 22px;
+  --radius-pill: 24px;
+  --motion-page-turn: 250ms;
+  --motion-chrome-fade: 200ms;
+  --motion-theme-crossfade: 300ms;
+  --warmth-gradient: linear-gradient(90deg, #CFD6DC, #F1D39A, #E08A3A);
+  --reader-paper-bg: #F5EEE1;
+  --reader-paper-ink: #3B2A1E;
+  --reader-sepia-bg: #E6D2AE;
+  --reader-sepia-ink: #4A2F1C;
+  --reader-dusk-bg: #4A3A30;
+  --reader-dusk-ink: #E9D6B6;
+  --reader-night-bg: #110C09;
+  --reader-night-ink: #ECDCC0;
+}
+
+:root,
+[data-theme="paper"] {
+  --color-bg: #F5EEE1;
+  --color-surface: #EDE3D1;
+  --color-ink: #3B2A1E;
+  --color-text-body: #4D3A2C;
+  --color-text-secondary: #7A6553;
+  --color-text-tertiary: #9A8571;
+  --color-text-faint: #A8957F;
+  --color-line: #E6DAC6;
+  --color-line-strong: #E0D4BF;
+  --color-line-button: #D8C8AD;
+  --color-track: #DCCDB4;
+  --color-accent: #B4532A;
+  --color-on-accent: #FFF8EE;
+  --color-progress-soft: #C98A5C;
+  --color-highlight: #F0D9B8;
+  --color-drop-cap: #6B3A2A;
+  --color-sheet: #EDE3D1;
+  --color-sheet-border: rgba(59, 42, 30, 0.08);
+  --color-handle: rgba(59, 42, 30, 0.2);
+  --color-fill-subtle: rgba(59, 42, 30, 0.06);
+  --color-accent-soft: rgba(180, 83, 42, 0.12);
+  --color-glow: rgba(180, 83, 42, 0);
+  --shadow-cover-grid: inset 3px 0px 0px rgba(0, 0, 0, 0.15), 0px 4px 10px rgba(60, 30, 10, 0.15);
+  --shadow-cover-card: inset 4px 0px 0px rgba(0, 0, 0, 0.18), 0px 8px 18px rgba(60, 30, 10, 0.25);
+  --shadow-cover-hero: inset 6px 0px 0px rgba(0, 0, 0, 0.18), 0px 18px 36px rgba(60, 30, 10, 0.3);
+  --shadow-sheet: 0px -10px 40px rgba(60, 30, 10, 0.15);
+  --shadow-thumb: 0px 2px 6px rgba(0, 0, 0, 0.4);
+  color-scheme: light;
+}
+
+[data-theme="paper-night"] {
+  --color-bg: #110C09;
+  --color-surface: #1B1410;
+  --color-ink: #ECDCC0;
+  --color-text-body: #D9C4A0;
+  --color-text-secondary: #A08A6C;
+  --color-text-tertiary: #8A7458;
+  --color-text-faint: #6E5C46;
+  --color-line: #2A2019;
+  --color-line-strong: rgba(236, 220, 192, 0.18);
+  --color-line-button: #3A2D22;
+  --color-track: #2E2319;
+  --color-accent: #E0A04A;
+  --color-on-accent: #22170E;
+  --color-progress-soft: #C98A3E;
+  --color-highlight: rgba(224, 160, 74, 0.24);
+  --color-drop-cap: #C9A46C;
+  --color-sheet: #1E1712;
+  --color-sheet-border: rgba(236, 220, 192, 0.08);
+  --color-handle: rgba(236, 220, 192, 0.2);
+  --color-fill-subtle: rgba(236, 220, 192, 0.06);
+  --color-accent-soft: rgba(224, 160, 74, 0.16);
+  --color-glow: rgba(224, 160, 74, 0.2);
+  --shadow-cover-grid: inset 3px 0px 0px rgba(0, 0, 0, 0.15), 0px 4px 10px rgba(60, 30, 10, 0.15);
+  --shadow-cover-card: inset 4px 0px 0px rgba(0, 0, 0, 0.25), 0px 0px 40px rgba(224, 160, 74, 0.2), 0px 8px 18px rgba(0, 0, 0, 0.5);
+  --shadow-cover-hero: inset 6px 0px 0px rgba(0, 0, 0, 0.18), 0px 18px 36px rgba(0, 0, 0, 0.55);
+  --shadow-sheet: 0px -10px 40px rgba(0, 0, 0, 0.5);
+  --shadow-thumb: 0px 2px 6px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --color-bg: #110C09;
+    --color-surface: #1B1410;
+    --color-ink: #ECDCC0;
+    --color-text-body: #D9C4A0;
+    --color-text-secondary: #A08A6C;
+    --color-text-tertiary: #8A7458;
+    --color-text-faint: #6E5C46;
+    --color-line: #2A2019;
+    --color-line-strong: rgba(236, 220, 192, 0.18);
+    --color-line-button: #3A2D22;
+    --color-track: #2E2319;
+    --color-accent: #E0A04A;
+    --color-on-accent: #22170E;
+    --color-progress-soft: #C98A3E;
+    --color-highlight: rgba(224, 160, 74, 0.24);
+    --color-drop-cap: #C9A46C;
+    --color-sheet: #1E1712;
+    --color-sheet-border: rgba(236, 220, 192, 0.08);
+    --color-handle: rgba(236, 220, 192, 0.2);
+    --color-fill-subtle: rgba(236, 220, 192, 0.06);
+    --color-accent-soft: rgba(224, 160, 74, 0.16);
+    --color-glow: rgba(224, 160, 74, 0.2);
+    --shadow-cover-grid: inset 3px 0px 0px rgba(0, 0, 0, 0.15), 0px 4px 10px rgba(60, 30, 10, 0.15);
+    --shadow-cover-card: inset 4px 0px 0px rgba(0, 0, 0, 0.25), 0px 0px 40px rgba(224, 160, 74, 0.2), 0px 8px 18px rgba(0, 0, 0, 0.5);
+    --shadow-cover-hero: inset 6px 0px 0px rgba(0, 0, 0, 0.18), 0px 18px 36px rgba(0, 0, 0, 0.55);
+    --shadow-sheet: 0px -10px 40px rgba(0, 0, 0, 0.5);
+    --shadow-thumb: 0px 2px 6px rgba(0, 0, 0, 0.4);
+    color-scheme: dark;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="paper"] {
+    --color-text-secondary: #76614F;
+    --color-text-tertiary: #746150;
+    --color-text-faint: #73614F;
+    --color-accent: #A24B26;
+  }
+  [data-theme="paper-night"] {
+    --color-text-tertiary: #9C876B;
+    --color-text-faint: #99886F;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --color-text-tertiary: #9C876B;
+    --color-text-faint: #99886F;
+  }
+}
+
+.t-screen-title {
+  font: 500 40px/1 var(--font-serif);
+  letter-spacing: -0.01em;
+}
+.t-detail-title {
+  font: 500 36px/1.05 var(--font-serif);
+  letter-spacing: -0.01em;
+}
+.t-card-title {
+  font: 500 26px/1.15 var(--font-serif);
+}
+.t-sheet-title {
+  font: 400 22px var(--font-serif);
+}
+.t-section-title {
+  font: 500 20px var(--font-serif);
+}
+.t-reading-body {
+  font: 400 19px/1.65 var(--font-serif);
+}
+.t-subtitle {
+  font: italic 400 18px var(--font-serif);
+}
+.t-description {
+  font: 400 16px/1.6 var(--font-serif);
+}
+.t-list-item {
+  font: 400 16px var(--font-serif);
+}
+.t-reader-aa {
+  font: 500 16px var(--font-serif);
+}
+.t-reader-title {
+  font: italic 400 14px var(--font-serif);
+}
+.t-cover-title {
+  font: 500 13px/1.15 var(--font-serif);
+}
+.t-drop-cap {
+  font: 500 62px/0.85 var(--font-serif);
+}
+.t-stat-value {
+  font: 600 16px var(--font-sans);
+}
+.t-button-primary {
+  font: 600 15px var(--font-sans);
+}
+.t-button {
+  font: 500 15px var(--font-sans);
+}
+.t-meta {
+  font: 400 15px var(--font-sans);
+}
+.t-body {
+  font: 400 14px var(--font-sans);
+}
+.t-tab {
+  font: 500 14px var(--font-sans);
+}
+.t-nav {
+  font: 500 14px var(--font-sans);
+}
+.t-avatar {
+  font: 600 14px var(--font-sans);
+}
+.t-label {
+  font: 500 13px var(--font-sans);
+}
+.t-caption {
+  font: 400 13px var(--font-sans);
+}
+.t-status {
+  font: 500 12px var(--font-sans);
+}
+.t-small {
+  font: 400 12px var(--font-sans);
+}
+.t-eyebrow {
+  font: 600 11px var(--font-sans);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.t-chapter-label {
+  font: 600 11px var(--font-sans);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.t-cover-author {
+  font: 400 8px var(--font-sans);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}

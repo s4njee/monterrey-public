@@ -1,0 +1,3 @@
+tags:
+  # Pixel goldens depend on the host's font rasteriser; CI skips them (see README).
+  golden:

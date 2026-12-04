@@ -1,0 +1,86 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:monterrey/data/models.dart';
+import 'package:monterrey/data/notes_export.dart';
+import 'package:monterrey/data/sync_journal.dart';
+
+SyncRecord note(
+  String id,
+  int position,
+  String quote, {
+  String note = '',
+  String color = 'paper',
+  bool deleted = false,
+}) => SyncRecord(
+  SyncKind.highlight,
+  'b1',
+  id,
+  DateTime(2026, 11, 23, 12).millisecondsSinceEpoch,
+  {
+    'locator': {
+      'href': 'ch.xhtml',
+      'locations': {'position': position},
+      'text': {'highlight': quote},
+    },
+    'note': note,
+    'color': color,
+    if (deleted) 'deleted': true,
+  },
+);
+
+void main() {
+  final book = Book({
+    'id': 'b1',
+    'title': 'Middlemarch',
+    'authors': ['George Eliot'],
+    'pageCount': 100,
+    'contents': [
+      {'title': 'Book I', 'href': 'b1.xhtml', 'startPosition': 1, 'pages': 50},
+      {
+        'title': 'Book II',
+        'href': 'b2.xhtml',
+        'startPosition': 51,
+        'pages': 50,
+      },
+    ],
+  });
+  final records = [
+    note('c', 70, 'a later passage', color: 'rose'),
+    note('a', 10, 'Miss Brooke had that kind of beauty', note: 'Opening line'),
+    note('b', 20, 'a second passage'),
+    note('d', 30, 'gone', deleted: true),
+  ];
+
+  test('groups by chapter in reading order, without deleted notes', () {
+    final groups = groupNotes(book, records);
+    expect(groups.map((g) => g.$1), ['Book I', 'Book II']);
+    expect(groups.first.$2.map((n) => n.record.id), ['a', 'b']);
+    expect(groups.last.$2.single.record.id, 'c');
+  });
+
+  test('filters by text (quote or note) and by colour', () {
+    expect(
+      groupNotes(book, records, query: 'opening').single.$2.single.record.id,
+      'a',
+    );
+    expect(
+      groupNotes(book, records, query: 'BEAUTY').single.$2.single.record.id,
+      'a',
+    );
+    expect(groupNotes(book, records, color: 'rose').single.$1, 'Book II');
+    expect(groupNotes(book, records, query: 'nothing like this'), isEmpty);
+  });
+
+  test('exports Markdown with headings, quotes, notes and dates', () {
+    final md = notesMarkdown(book, records);
+    expect(md, startsWith('# Middlemarch\n\n*George Eliot*\n'));
+    expect(
+      md,
+      contains(
+        '## Book I\n\n> Miss Brooke had that kind of beauty\n\nOpening line\n',
+      ),
+    );
+    expect(md, contains('<sub>Page 70 · rose · 2026-11-23</sub>'));
+    expect(md, isNot(contains('gone')));
+    expect(md.indexOf('## Book I'), lessThan(md.indexOf('## Book II')));
+  });
+}

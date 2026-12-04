@@ -1,0 +1,39 @@
+{
+  "device": "Android 36 emulator (Pixel Tablet)",
+  "rows": [
+    {
+      "kind": "toc",
+      "ok": true,
+      "tocEntries": 102,
+      "target": "epub/text/chapter-37.xhtml",
+      "landed": "epub/text/chapter-37.xhtml"
+    },
+    {
+      "kind": "scroll",
+      "hrefKept": true
+    },
+    {
+      "kind": "selection",
+      "event": "Instance of 'TextSelectionEvent'"
+    },
+    {
+      "kind": "selection-action",
+      "action": "highlight",
+      "locator": {
+        "href": "epub/text/chapter-37.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "XXXVII",
+        "locations": {
+          "progression": 0.0,
+          "position": 367,
+          "totalProgression": 0.42757009345794394
+        },
+        "text": {
+          "before": "The raging waves and keeps her course aright;\n\t\t\t\t\t\t\n\t\t\t\t\t\tNe aught for tempest doth from it depart,\n\t\t\t\t\t\t\n\t\t\t\t\t\tNe aught for fairer weather\u2019s false delight.\n\t\t\t\t\t\t\n\t\t\t\t\t\tSuch self-assurance ",
+          "highlight": "need",
+          "after": " not fear the spite\n\t\t\t\t\t\t\n\t\t\t\t\t\tOf grudging foes; ne favour seek of friends;\n\t\t\t\t\t\t\n\t\t\t\t\t\tBut in the stay of her own steadfast might\n\t\t\t\t\t\t\n\t\t\t\t\t\tNeither to one herself nor other bends"
+        }
+      }
+    }
+  ]
+}

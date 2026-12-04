@@ -1,0 +1,235 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"monterrey/server/internal/store"
+)
+
+const syncPageSize = 100
+
+func (a *api) syncChanges(w http.ResponseWriter, r *http.Request) {
+	var since int64
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		var err error
+		since, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || since < 0 {
+			writeError(w, http.StatusBadRequest, "since must be a nonnegative sync cursor")
+			return
+		}
+	}
+	items, err := a.Store.SyncChanges(r.Context(), currentUser(r).ID, since, syncPageSize+1)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	more := len(items) > syncPageSize
+	if more {
+		items = items[:syncPageSize]
+	}
+	if len(items) > 0 {
+		since = items[len(items)-1].Seq
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"changes": items, "nextCursor": since, "hasMore": more})
+}
+
+func validClientTime(w http.ResponseWriter, timestamp int64) bool {
+	if timestamp <= 0 || timestamp > time.Now().Add(5*time.Minute).UnixMilli() {
+		writeError(w, http.StatusBadRequest, "updatedAt must be a Unix millisecond timestamp within five minutes of the server clock or earlier")
+		return false
+	}
+	return true
+}
+
+func validLocator(raw json.RawMessage, selection bool) bool {
+	if len(raw) == 0 || len(raw) > 64<<10 {
+		return false
+	}
+	var locator struct {
+		Href string `json:"href"`
+		Type string `json:"type"`
+		Text struct {
+			Highlight string `json:"highlight"`
+		} `json:"text"`
+		Locations struct {
+			Position    *int     `json:"position"`
+			Progression *float64 `json:"progression"`
+			Total       *float64 `json:"totalProgression"`
+		} `json:"locations"`
+	}
+	if json.Unmarshal(raw, &locator) != nil || locator.Href == "" || locator.Type == "" {
+		return false
+	}
+	if strings.IndexFunc(locator.Href, unicode.IsControl) >= 0 {
+		return false
+	}
+	// A comic locator uses the literal ZIP entry name. It is compared to the
+	// archive index, so percent signs and colons do not carry URI semantics.
+	if !strings.HasPrefix(locator.Type, "image/") || selection {
+		link, err := url.Parse(locator.Href)
+		if err != nil || link.IsAbs() || link.Host != "" || strings.HasPrefix(locator.Href, "//") {
+			return false
+		}
+	}
+	fraction := func(value *float64) bool { return value == nil || (*value >= 0 && *value <= 1) }
+	return (!selection || strings.TrimSpace(locator.Text.Highlight) != "") &&
+		(locator.Locations.Position == nil || *locator.Locations.Position >= 0) &&
+		fraction(locator.Locations.Progression) && fraction(locator.Locations.Total)
+}
+
+func (a *api) getProgress(w http.ResponseWriter, r *http.Request) {
+	b, ok := a.loadBook(w, r)
+	if !ok {
+		return
+	}
+	progress, err := a.Store.Progress(r.Context(), currentUser(r).ID, b.ID)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, progress)
+}
+
+func (a *api) setProgress(w http.ResponseWriter, r *http.Request) {
+	b, ok := a.loadBook(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Locator          json.RawMessage `json:"locator"`
+		TotalProgression *float64        `json:"totalProgression"`
+		DeviceID         *int64          `json:"deviceId"`
+		UpdatedAt        int64           `json:"updatedAt"`
+	}
+	if !readJSON(w, r, &req) || !validClientTime(w, req.UpdatedAt) {
+		return
+	}
+	if !validLocator(req.Locator, false) || req.TotalProgression == nil || *req.TotalProgression < 0 || *req.TotalProgression > 1 {
+		writeError(w, http.StatusBadRequest, "a valid Locator and totalProgression between 0 and 1 are required")
+		return
+	}
+	token := currentToken(r)
+	if req.DeviceID != nil && *req.DeviceID != token.ID {
+		writeError(w, http.StatusBadRequest, "deviceId does not match this session")
+		return
+	}
+	name := token.Name
+	if name == "" {
+		name = token.Platform
+	}
+	state, err := a.Store.UpdateProgress(r.Context(), token.UserID, b.ID, store.Progress{
+		Locator: req.Locator, TotalProgression: *req.TotalProgression, ProgressUpdated: req.UpdatedAt,
+		DeviceID: token.ID, DeviceName: name,
+	})
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state.Progress)
+}
+
+func (a *api) highlights(w http.ResponseWriter, r *http.Request) {
+	b, ok := a.loadBook(w, r)
+	if !ok {
+		return
+	}
+	items, err := a.Store.BookHighlights(r.Context(), currentUser(r).ID, b.ID)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, items)
+}
+
+var highlightID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
+
+func (a *api) putHighlight(w http.ResponseWriter, r *http.Request) {
+	b, ok := a.loadBook(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("highlightId")
+	if b.Format != "epub" || !highlightID.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "a valid EPUB highlight id is required")
+		return
+	}
+	var req struct {
+		Locator   json.RawMessage `json:"locator"`
+		Color     string          `json:"color"`
+		Note      string          `json:"note"`
+		Deleted   bool            `json:"deleted"`
+		UpdatedAt int64           `json:"updatedAt"`
+	}
+	if !readJSON(w, r, &req) || !validClientTime(w, req.UpdatedAt) {
+		return
+	}
+	value := map[string]any{"deleted": req.Deleted}
+	if !req.Deleted {
+		if req.Color == "" {
+			req.Color = "paper"
+		}
+		switch req.Color {
+		case "paper", "rose", "sage", "lavender":
+		default:
+			writeError(w, http.StatusBadRequest, "unknown highlight color")
+			return
+		}
+		if !validLocator(req.Locator, true) || len(req.Note) > 16000 {
+			writeError(w, http.StatusBadRequest, "a highlight needs a Locator with selected text and a note of at most 16000 bytes")
+			return
+		}
+		value["locator"], value["color"], value["note"] = req.Locator, req.Color, req.Note
+	}
+	a.putSyncItem(w, r, b.ID, "highlight", id, req.UpdatedAt, value)
+}
+
+func (a *api) setCollection(w http.ResponseWriter, r *http.Request) {
+	b, ok := a.loadBook(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name      string `json:"name"`
+		Deleted   bool   `json:"deleted"`
+		UpdatedAt int64  `json:"updatedAt"`
+	}
+	if !readJSON(w, r, &req) || !validClientTime(w, req.UpdatedAt) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || len([]rune(name)) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		writeError(w, http.StatusBadRequest, "collection name must be 1 to 80 characters with no control characters")
+		return
+	}
+	value := map[string]any{"deleted": req.Deleted}
+	if !req.Deleted {
+		value["book"] = summarize(b)
+	}
+	a.putSyncItem(w, r, b.ID, "collection", name, req.UpdatedAt, value)
+}
+
+func (a *api) putSyncItem(w http.ResponseWriter, r *http.Request, bookID, kind, id string, updatedAt int64, value map[string]any) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	item, err := a.Store.PutSyncItem(r.Context(), currentUser(r).ID, store.SyncItem{
+		BookID: bookID, Kind: kind, ID: id, UpdatedAt: updatedAt, Value: payload,
+	})
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}

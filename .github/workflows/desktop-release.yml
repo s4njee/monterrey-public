@@ -1,0 +1,155 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x86_64
+            runner: ubuntu-24.04
+            artifact: desktop-linux-x86_64
+            packages: |
+              desktop/target/packages/*.deb
+              desktop/target/packages/*.rpm
+          - platform: macOS universal
+            runner: macos-15
+            artifact: desktop-macos-universal
+            packages: desktop/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check desktop version
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          desktop = Path("desktop")
+          cargo = tomllib.loads((desktop / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+          bundle = json.loads((desktop / "app/tauri.conf.json").read_text())["version"]
+          if cargo != bundle:
+              raise SystemExit(f"Desktop Cargo version {cargo} differs from Tauri version {bundle}.")
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              tag = os.environ["GITHUB_REF_NAME"]
+              if tag != f"desktop-v{bundle}":
+                  raise SystemExit(f"Tag {tag} must match desktop-v{bundle}.")
+          PY
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Linux frontend dependencies
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build and check the Linux installers
+        if: runner.os == 'Linux'
+        env:
+          LINUX_PACKAGES_CACHE: ${{ runner.temp }}/monterrey-linux
+        run: |
+          bash desktop/tools/linux-packages.sh
+          CARGO_TARGET_DIR="$LINUX_PACKAGES_CACHE/target" bash desktop/tools/size-check.sh
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+      - name: Build and check the universal macOS installer
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.DESKTOP_APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.DESKTOP_APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.DESKTOP_APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.DESKTOP_APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.DESKTOP_APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.DESKTOP_APPLE_TEAM_ID }}
+        run: |
+          signing_vars=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+          configured=0
+          for name in "${signing_vars[@]}"; do
+            if [[ -n ${!name} ]]; then
+              configured=$((configured + 1))
+            fi
+          done
+          if (( configured == 0 )); then
+            unset "${signing_vars[@]}"
+            echo "Building an ad-hoc signed macOS package for local testing."
+          elif (( configured != ${#signing_vars[@]} )); then
+            echo "::error::Set all six DESKTOP_APPLE_* secrets to sign and notarize the macOS app."
+            exit 1
+          fi
+
+          bash desktop/tools/macos-package.sh
+          bundle=desktop/target/universal-apple-darwin/release/bundle
+          app="$bundle/macos/Monterrey.app"
+          codesign --verify --deep --strict "$app"
+          architectures=$(lipo -archs "$app/Contents/MacOS/monterrey")
+          [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]]
+          hdiutil verify "$bundle"/dmg/*.dmg
+          if (( configured > 0 )); then
+            xcrun stapler validate "$app"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.packages }}
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Attach installers to a draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-packages
+      - name: Create or update the draft release
+        working-directory: release-packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s failglob
+          packages=(*.deb *.rpm *.dmg)
+          sha256sum -- "${packages[@]}" > SHA256SUMS
+
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | [.tag_name, .draft] | @tsv' |
+            awk -F '\t' -v tag="$TAG" '$1 == tag { print $2 }')
+          if [[ -z $existing ]]; then
+            gh release create "$TAG" "${packages[@]}" SHA256SUMS \
+              --verify-tag --draft --generate-notes --title "Monterrey Desktop ${TAG#desktop-v}"
+          elif [[ $existing == true ]]; then
+            gh release upload "$TAG" "${packages[@]}" SHA256SUMS --clobber
+          else
+            echo "::error::A published or ambiguous release already exists for $TAG."
+            exit 1
+          fi

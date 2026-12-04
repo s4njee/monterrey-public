@@ -1,0 +1,21 @@
+# Monterrey Desktop (desktop/plan.md): a Tauri 2 shell around the web reader,
+# with a Rust core that answers the web app's /api requests from local files.
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+# The D0 prototypes are their own workspaces.
+exclude = ["spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Small by construction (plan §3). Checked by tools/size-check.sh against the
+# 20 MB bundle budget.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

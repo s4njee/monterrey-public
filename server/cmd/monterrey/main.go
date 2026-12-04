@@ -1,0 +1,301 @@
+// Command monterrey runs the Monterrey library server.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"monterrey/server/internal/auth"
+	"monterrey/server/internal/backup"
+	"monterrey/server/internal/config"
+	"monterrey/server/internal/datadir"
+	"monterrey/server/internal/discovery"
+	"monterrey/server/internal/httpapi"
+	"monterrey/server/internal/library"
+	"monterrey/server/internal/pagecache"
+	"monterrey/server/internal/pdfdoc"
+	"monterrey/server/internal/rwpm"
+	"monterrey/server/internal/store"
+)
+
+func main() {
+	cfg, err := config.FromEnv()
+
+	// `monterrey healthcheck` probes the local server; used by the container
+	// HEALTHCHECK because the distroless image has no shell or curl.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		listen := cfg.Listen
+		if listen == "" {
+			listen = ":8080"
+		}
+		os.Exit(healthcheck(listen))
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	// `monterrey backup` copies the database now (safe while the server runs);
+	// `monterrey restore <file>` puts a backup back (with the server stopped).
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "backup":
+			os.Exit(backupCommand(cfg))
+		case "restore":
+			os.Exit(restoreCommand(cfg, os.Args[2:]))
+		}
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	if err := run(cfg, log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(cfg config.Config, log *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return fmt.Errorf("data dir: %w", err)
+	}
+	release, err := datadir.Lock(cfg.DataDir)
+	if errors.Is(err, datadir.ErrLocked) {
+		return fmt.Errorf("%s: %w (stop the other server first)", cfg.DataDir, err)
+	}
+	if err != nil {
+		return fmt.Errorf("data dir lock: %w", err)
+	}
+	defer release()
+	if cfg.UploadsDir != "" {
+		if err := os.MkdirAll(cfg.UploadsDir, 0o755); err != nil {
+			return fmt.Errorf("MONTERREY_UPLOADS_DIR: %w", err)
+		}
+	}
+	// PDFium is compiled on the first PDF; keeping the result makes later starts quick.
+	pdfdoc.CacheDir = filepath.Join(cfg.DataDir, "cache", "pdfium")
+	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "monterrey.db"))
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer st.Close()
+
+	if cfg.AdminUser != "" {
+		if err := bootstrapAdmin(ctx, st, cfg.AdminUser, cfg.AdminPassword, log); err != nil {
+			return fmt.Errorf("MONTERREY_ADMIN_USER: %w", err)
+		}
+	}
+
+	libs := map[string]string{}
+	for _, l := range cfg.Libraries {
+		libs[l.Name] = l.Spec()
+	}
+	ids, err := st.SyncLibraries(ctx, libs)
+	if err != nil {
+		return fmt.Errorf("libraries: %w", err)
+	}
+	var roots []library.Root
+	for _, l := range cfg.Libraries {
+		roots = append(roots, library.Root{
+			ID: ids[l.Name], Name: l.Name, Path: l.Path, Folders: l.Folders, ComicsOnly: l.ComicsOnly,
+			Writable: cfg.UploadsDir != "" && l.Name == config.UploadsLibrary,
+		})
+		for _, dir := range l.Dirs() {
+			if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+				log.Warn("library folder is not available yet", "library", l.Name, "path", dir)
+			}
+		}
+	}
+	scanner := library.NewScanner(st, cfg.DataDir, roots, log, cfg.MissingGrace)
+	go scanner.Run(ctx, cfg.Watch, cfg.ScanInterval)
+
+	backups := &backup.Scheduler{
+		DB: st.DB, Dir: filepath.Join(cfg.DataDir, "backups"), Keep: cfg.BackupKeep, Interval: cfg.BackupInterval, Log: log,
+	}
+	go backups.Run(ctx, 10*time.Minute)
+	pages := pagecache.New(filepath.Join(cfg.DataDir, "cache", "pages"), cfg.PageCache)
+	go pages.Run(ctx, 10*time.Minute, log)
+
+	var web fs.FS
+	if cfg.WebDir != "" {
+		web = os.DirFS(cfg.WebDir)
+	}
+	var spike http.Handler
+	if dir := os.Getenv("MONTERREY_SPIKE_LIBRARY"); dir != "" {
+		lib, err := rwpm.NewLibrary(dir)
+		if err != nil {
+			return fmt.Errorf("spike library: %w", err)
+		}
+		spike = lib.Handler("/spike/pubs")
+		log.Warn("serving dev-only spike library", "dir", dir)
+	}
+
+	srv := &http.Server{
+		Addr: cfg.Listen,
+		Handler: httpapi.New(httpapi.Options{
+			Logger: log, Store: st, Scanner: scanner, DataDir: cfg.DataDir, Web: web, Publications: spike,
+			PublicURL: cfg.PublicURL, AllowRegistration: cfg.AllowRegistration, SessionTTL: cfg.SessionTTL, Background: ctx,
+			TrustedProxies: cfg.TrustedProxies, PageCache: pages, Backups: backups, MinFree: cfg.MinFree,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", cfg.Listen, "version", httpapi.Version, "libraries", len(roots))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+
+	advertised := make(chan struct{})
+	if !cfg.Discovery {
+		close(advertised)
+	} else {
+		port, err := discovery.Port(cfg.Listen)
+		if err != nil {
+			return fmt.Errorf("MONTERREY_LISTEN: %w", err)
+		}
+		public := ""
+		if cfg.PublicURL != nil {
+			public = cfg.PublicURL.String()
+		}
+		go func() {
+			defer close(advertised)
+			discovery.Run(ctx, discovery.Options{
+				Name: cfg.Name, Port: port, Version: httpapi.Version, URL: public,
+			}, log, 30*time.Second)
+		}()
+	}
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = srv.Shutdown(shutdownCtx)
+	select { // let the mDNS goodbye go out so apps drop the server at once
+	case <-advertised:
+	case <-time.After(2 * time.Second):
+	}
+	return err
+}
+
+// bootstrapAdmin creates the first admin from MONTERREY_ADMIN_USER/PASSWORD when the
+// server has no accounts yet, so it is usable without the web setup page. It never
+// changes an existing account. The operator chose the password explicitly, so the
+// minimum length that web setup enforces only warns here.
+func bootstrapAdmin(ctx context.Context, st *store.Store, username, password string, log *slog.Logger) error {
+	if err := auth.ValidateUsername(username); err != nil {
+		return err
+	}
+	if len(password) > 1024 {
+		return errors.New("MONTERREY_ADMIN_PASSWORD is too long")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	u, err := st.CreateFirstAdmin(ctx, username, hash)
+	if errors.Is(err, store.ErrConflict) {
+		log.Info("admin from MONTERREY_ADMIN_USER not created: accounts already exist", "username", username)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	log.Info("first admin created from MONTERREY_ADMIN_USER", "username", u.Username)
+	if utf8.RuneCountInString(password) < auth.MinPasswordLen {
+		log.Warn("MONTERREY_ADMIN_PASSWORD is shorter than the usual minimum; anyone on the network who guesses it gets admin access",
+			"minimum", auth.MinPasswordLen)
+	}
+	return nil
+}
+
+// backupCommand writes a backup of the database to DATA_DIR/backups and prints its path.
+// It reads the database without changing it, so it's safe while the server runs.
+func backupCommand(cfg config.Config) int {
+	dbPath := filepath.Join(cfg.DataDir, "monterrey.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		fmt.Fprintf(os.Stderr, "monterrey backup: no database at %s\n", dbPath)
+		return 1
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "monterrey backup:", err)
+		return 1
+	}
+	defer db.Close()
+	dir := filepath.Join(cfg.DataDir, "backups")
+	info, err := backup.Create(context.Background(), db, dir, cfg.BackupKeep, time.Now())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "monterrey backup:", err)
+		return 1
+	}
+	fmt.Printf("%s (%d bytes)\n", filepath.Join(dir, info.Name), info.Size)
+	return 0
+}
+
+// restoreCommand replaces the database with a backup. The server must be stopped; the
+// database it replaces is kept beside it.
+func restoreCommand(cfg config.Config, args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: monterrey restore <backup file>  (the server must be stopped)")
+		return 2
+	}
+	release, err := datadir.Lock(cfg.DataDir)
+	if errors.Is(err, datadir.ErrLocked) {
+		fmt.Fprintf(os.Stderr, "monterrey restore: the server is running on %s. Stop it first, then run restore again.\n", cfg.DataDir)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "monterrey restore:", err)
+		return 1
+	}
+	defer release()
+	dbPath := filepath.Join(cfg.DataDir, "monterrey.db")
+	kept, err := backup.Restore(context.Background(), args[0], dbPath, store.LatestSchema(), time.Now())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "monterrey restore:", err)
+		return 1
+	}
+	fmt.Printf("Restored %s to %s.\n", args[0], dbPath)
+	if kept != "" {
+		fmt.Printf("The database it replaced is kept at %s.\n", kept)
+	}
+	fmt.Println("Start the server again.")
+	return 0
+}
+
+func healthcheck(addr string) int {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 1
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return 1
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,226 @@
+{
+  "device": "Android 36 emulator (Pixel Tablet, portrait 1600x2560)",
+  "engine": "flutter_readium 0.10.1 (Readium kotlin-toolkit)",
+  "rows": [
+    {
+      "kind": "android-own",
+      "target": 0.02,
+      "locator": {
+        "href": "epub/text/titlepage.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "Titlepage",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 1,
+          "tocHref": "epub/text/titlepage.xhtml",
+          "progression": 0.0,
+          "position": 1,
+          "totalProgression": 0.0,
+          "cssSelector": ".epub-type-contains-word-se-image-color-depth-black-on-transparent"
+        }
+      }
+    },
+    {
+      "kind": "android-own",
+      "target": 0.2,
+      "locator": {
+        "href": "epub/text/titlepage.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "Titlepage",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 1,
+          "tocHref": "epub/text/titlepage.xhtml",
+          "progression": 0.0,
+          "position": 1,
+          "totalProgression": 0.0,
+          "cssSelector": ".epub-type-contains-word-se-image-color-depth-black-on-transparent"
+        }
+      }
+    },
+    {
+      "kind": "android-own",
+      "target": 0.45,
+      "locator": {
+        "href": "epub/text/titlepage.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "Titlepage",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 1,
+          "tocHref": "epub/text/titlepage.xhtml",
+          "progression": 0.0,
+          "position": 1,
+          "totalProgression": 0.0,
+          "cssSelector": ".epub-type-contains-word-se-image-color-depth-black-on-transparent"
+        }
+      }
+    },
+    {
+      "kind": "android-own",
+      "target": 0.7,
+      "locator": {
+        "href": "epub/text/titlepage.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "Titlepage",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 1,
+          "tocHref": "epub/text/titlepage.xhtml",
+          "progression": 0.0,
+          "position": 1,
+          "totalProgression": 0.0,
+          "cssSelector": ".epub-type-contains-word-se-image-color-depth-black-on-transparent"
+        }
+      }
+    },
+    {
+      "kind": "android-own",
+      "target": 0.95,
+      "locator": {
+        "href": "epub/text/titlepage.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "Titlepage",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 1,
+          "tocHref": "epub/text/titlepage.xhtml",
+          "progression": 0.0,
+          "position": 1,
+          "totalProgression": 0.0,
+          "cssSelector": ".epub-type-contains-word-se-image-color-depth-black-on-transparent"
+        }
+      }
+    },
+    {
+      "kind": "web->android",
+      "target": 0.02,
+      "ok": true,
+      "sameHref": true,
+      "webPosition": 18,
+      "androidPosition": 18,
+      "webProgression": 0.0,
+      "androidProgression": 0.0,
+      "webTotal": 0.01985981308411215,
+      "androidTotal": 0.01985981308411215,
+      "restored": {
+        "href": "epub/text/chapter-2.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "II",
+        "locations": {
+          "currentPage": 0,
+          "totalPages": 7,
+          "tocHref": "epub/text/chapter-2.xhtml",
+          "progression": 0.0,
+          "position": 18,
+          "totalProgression": 0.01985981308411215,
+          "cssSelector": "h3"
+        }
+      }
+    },
+    {
+      "kind": "web->android",
+      "target": 0.2,
+      "ok": true,
+      "sameHref": true,
+      "webPosition": 171,
+      "androidPosition": 171,
+      "webProgression": 0.7333333333333333,
+      "androidProgression": 0.75,
+      "webTotal": 0.1985981308411215,
+      "androidTotal": 0.1985981308411215,
+      "restored": {
+        "href": "epub/text/chapter-16.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "XVI",
+        "locations": {
+          "currentPage": 9,
+          "totalPages": 12,
+          "tocHref": "epub/text/chapter-16.xhtml",
+          "progression": 0.75,
+          "position": 171,
+          "totalProgression": 0.1985981308411215,
+          "cssSelector": ":root > :nth-child(2) > :nth-child(1) > :nth-child(58)"
+        }
+      }
+    },
+    {
+      "kind": "web->android",
+      "target": 0.45,
+      "ok": true,
+      "sameHref": true,
+      "webPosition": 384,
+      "androidPosition": 384,
+      "webProgression": 0.875,
+      "androidProgression": 0.8947368421052632,
+      "webTotal": 0.44742990654205606,
+      "androidTotal": 0.44742990654205606,
+      "restored": {
+        "href": "epub/text/chapter-37.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "XXXVII",
+        "locations": {
+          "currentPage": 17,
+          "totalPages": 19,
+          "tocHref": "epub/text/chapter-37.xhtml",
+          "progression": 0.8947368421052632,
+          "position": 384,
+          "totalProgression": 0.44742990654205606,
+          "cssSelector": ":root > :nth-child(2) > :nth-child(1) > :nth-child(105) > :nth-child(1)"
+        }
+      }
+    },
+    {
+      "kind": "web->android",
+      "target": 0.7,
+      "ok": true,
+      "sameHref": true,
+      "webPosition": 598,
+      "androidPosition": 599,
+      "webProgression": 0.5714285714285714,
+      "androidProgression": 0.5882352941176471,
+      "webTotal": 0.697429906542056,
+      "androidTotal": 0.6985981308411215,
+      "restored": {
+        "href": "epub/text/chapter-58.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "LVIII",
+        "locations": {
+          "currentPage": 10,
+          "totalPages": 17,
+          "tocHref": "epub/text/chapter-58.xhtml",
+          "progression": 0.5882352941176471,
+          "position": 599,
+          "totalProgression": 0.6985981308411215,
+          "cssSelector": ":root > :nth-child(2) > :nth-child(1) > :nth-child(42)"
+        }
+      }
+    },
+    {
+      "kind": "web->android",
+      "target": 0.95,
+      "ok": true,
+      "sameHref": true,
+      "webPosition": 812,
+      "androidPosition": 812,
+      "webProgression": 0.8461538461538461,
+      "androidProgression": 0.8888888888888888,
+      "webTotal": 0.947429906542056,
+      "androidTotal": 0.947429906542056,
+      "restored": {
+        "href": "epub/text/chapter-81.xhtml",
+        "type": "application/xhtml+xml",
+        "title": "LXXXI",
+        "locations": {
+          "currentPage": 8,
+          "totalPages": 9,
+          "tocHref": "epub/text/chapter-81.xhtml",
+          "progression": 0.8888888888888888,
+          "position": 812,
+          "totalProgression": 0.947429906542056,
+          "cssSelector": ":root > :nth-child(2) > :nth-child(1) > :nth-child(48)"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,510 @@
+"""Generates edge-case EPUBs and CBZs for the sample library.
+
+Usage: python3 -I make_fixtures.py DEST
+
+Writes into DEST/Books and DEST/Comics:
+  epub2-ncx-only.epub     EPUB 2 with only an NCX table of contents
+  rtl-arabic.epub         EPUB 3, right-to-left page progression
+  no-cover.epub           EPUB 3 without any cover image
+  sections-one-file.epub  contents entries pointing at #sections inside one chapter file
+  corrupt.epub            truncated zip (scanner must record an error, not crash)
+  picture-book.epub       fixed layout (pre-paginated), 600x800 pages, a cover alone then spreads
+  manga-fixed-layout.epub fixed layout, right to left
+  Comics/Sample Series/Sample Series 001.cbz   ComicInfo.xml, mixed jpg/png/webp, a double-page spread
+  Comics/Sample Series/Sample Series 002.cbz   nested folders, natural sort (2 < 10), __MACOSX junk, no ComicInfo
+  Comics/manga-rtl.cbz    ComicInfo Manga=YesAndRightToLeft
+  field-guide.pdf         PDF with an Info dictionary, a nested outline, a drawn cover and text pages
+  untitled.pdf            PDF with a word processor's title, no outline, a landscape page
+
+Requires Pillow (`python3 -m pip install pillow`) to draw comic pages.
+"""
+
+import io
+import os
+import shutil
+import sys
+import zipfile
+import zlib
+from datetime import datetime, timezone
+
+try:
+    from PIL import Image, ImageDraw, ImageFont  # type: ignore
+except ImportError:  # pragma: no cover
+    sys.exit("make_fixtures.py needs Pillow: python3 -m pip install pillow")
+
+PAGE_COLORS = ["#F5EEE1", "#E6D2AE", "#C98A5C", "#7D8A5A", "#2F4A52", "#8C2F2A", "#4A3A5A", "#D78A4F"]
+
+
+# ---------------------------------------------------------------------------
+# EPUB helpers
+
+
+def _write_epub(path, files, *, mimetype_first=True):
+    """files: list of (name, bytes|str). Writes mimetype uncompressed first, per OCF."""
+    with zipfile.ZipFile(path, "w") as z:
+        if mimetype_first:
+            z.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        for name, data in files:
+            z.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+
+
+CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"""
+
+
+def _chapter(title, paragraphs, lang="en", dir_attr=""):
+    body = "\n".join(f"<p>{p}</p>" for p in paragraphs)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}" lang="{lang}"{dir_attr}>
+<head><title>{title}</title></head>
+<body><section><h1>{title}</h1>
+{body}
+</section></body></html>"""
+
+
+LOREM = (
+    "This is a generated fixture paragraph used to exercise pagination, progress and "
+    "position restoring across devices. It has enough words to wrap over several lines "
+    "at typical reading sizes, so that each chapter spans more than one page."
+)
+
+
+def epub2_ncx_only(dest):
+    chapters = [(f"ch{i}.xhtml", f"Chapter {i}") for i in range(1, 4)]
+    manifest = "\n".join(
+        f'<item id="c{i}" href="{href}" media-type="application/xhtml+xml"/>' for i, (href, _) in enumerate(chapters, 1)
+    )
+    spine = "\n".join(f'<itemref idref="c{i}"/>' for i in range(1, len(chapters) + 1))
+    opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>An EPUB 2 Fixture</dc:title>
+    <dc:creator opf:role="aut" opf:file-as="Fixture, Ada">Ada Fixture</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:identifier id="uid">urn:uuid:7d1d9a6e-0000-4000-8000-000000000002</dc:identifier>
+    <dc:date>1899</dc:date>
+    <dc:description>An EPUB 2 book whose only table of contents is an NCX file.</dc:description>
+    <meta name="calibre:series" content="Fixtures"/>
+    <meta name="calibre:series_index" content="2"/>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    {manifest}
+  </manifest>
+  <spine toc="ncx">{spine}</spine>
+</package>"""
+    navpoints = "\n".join(
+        f'<navPoint id="n{i}" playOrder="{i}"><navLabel><text>{t}</text></navLabel><content src="{h}"/></navPoint>'
+        for i, (h, t) in enumerate(chapters, 1)
+    )
+    ncx = f"""<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="urn:uuid:7d1d9a6e-0000-4000-8000-000000000002"/></head>
+  <docTitle><text>An EPUB 2 Fixture</text></docTitle>
+  <navMap>{navpoints}</navMap>
+</ncx>"""
+    files = [("META-INF/container.xml", CONTAINER), ("OEBPS/content.opf", opf), ("OEBPS/toc.ncx", ncx)]
+    files += [(f"OEBPS/{h}", _chapter(t, [LOREM] * 12)) for h, t in chapters]
+    _write_epub(os.path.join(dest, "epub2-ncx-only.epub"), files)
+
+
+def epub3(dest, filename, *, title, author, lang="en", rtl=False, paragraphs=None, cover_png=None):
+    paragraphs = paragraphs or [LOREM] * 12
+    chapters = [(f"ch{i}.xhtml", f"{'الفصل' if rtl else 'Chapter'} {i}") for i in range(1, 4)]
+    dir_attr = ' dir="rtl"' if rtl else ""
+    manifest = [
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        *[f'<item id="c{i}" href="{h}" media-type="application/xhtml+xml"/>' for i, (h, _) in enumerate(chapters, 1)],
+    ]
+    if cover_png:
+        manifest.append('<item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>')
+    spine_attr = ' page-progression-direction="rtl"' if rtl else ""
+    modified = datetime(2026, 1, 1, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="{lang}"{dir_attr}>
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title id="t1">{title}</dc:title>
+    <meta refines="#t1" property="title-type">main</meta>
+    <dc:title id="t2">A Generated Fixture</dc:title>
+    <meta refines="#t2" property="title-type">subtitle</meta>
+    <dc:creator id="a1">{author}</dc:creator>
+    <dc:language>{lang}</dc:language>
+    <dc:identifier id="uid">urn:uuid:7d1d9a6e-0000-4000-8000-{zlib.crc32(filename.encode()):012d}</dc:identifier>
+    <meta property="dcterms:modified">{modified}</meta>
+  </metadata>
+  <manifest>
+    {chr(10).join(manifest)}
+  </manifest>
+  <spine{spine_attr}>{''.join(f'<itemref idref="c{i}"/>' for i in range(1, len(chapters) + 1))}</spine>
+</package>"""
+    nav_items = "".join(f'<li><a href="{h}">{t}</a></li>' for h, t in chapters)
+    nav = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{lang}"{dir_attr}>
+<head><title>Contents</title></head>
+<body><nav epub:type="toc"><ol>{nav_items}</ol></nav></body></html>"""
+    files = [("META-INF/container.xml", CONTAINER), ("OEBPS/content.opf", opf), ("OEBPS/nav.xhtml", nav)]
+    files += [(f"OEBPS/{h}", _chapter(t, paragraphs, lang, dir_attr)) for h, t in chapters]
+    if cover_png:
+        files.append(("OEBPS/cover.png", cover_png))
+    _write_epub(os.path.join(dest, filename), files)
+
+
+def fixed_layout(dest, filename, *, title, rtl=False, pages=9):
+    """A pre-paginated EPUB 3: a picture book (or, right to left, a manga) of 600x800 pages
+    with a cover alone and the rest in spreads, drawn as full-page images with a caption."""
+    lang = "ja" if rtl else "en"
+    side = ["right", "left"] if rtl else ["left", "right"]
+    first, second = side
+    items, refs, files = [], [], []
+    for n in range(1, pages + 1):
+        label = f"{'P' if not rtl else 'M'}{n}"
+        img = page_image(label, (1200, 1600), PAGE_COLORS[(n - 1) % len(PAGE_COLORS)])
+        caption = "The cover" if n == 1 else f"Page {n}: a fox goes walking in the long grass."
+        xhtml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="{lang}">
+<head><title>{label}</title><meta name="viewport" content="width=600, height=800"/>
+<style>html,body{{margin:0;padding:0;width:600px;height:800px;overflow:hidden}}
+body{{position:relative}}
+img{{position:absolute;left:0;top:0;width:600px;height:800px}}
+p{{position:absolute;left:40px;right:40px;bottom:40px;margin:0;font:28px/1.3 serif;color:#2B1D14;
+background:rgba(255,255,255,.75);padding:12px 16px}}</style></head>
+<body><img src="images/p{n}.jpg" alt="{label}"/><p>{caption}</p></body></html>"""
+        files += [(f"OEBPS/p{n}.xhtml", xhtml), (f"OEBPS/images/p{n}.jpg", img)]
+        items.append(f'<item id="p{n}" href="p{n}.xhtml" media-type="application/xhtml+xml"/>')
+        items.append(
+            f'<item id="i{n}" href="images/p{n}.jpg" media-type="image/jpeg"'
+            + (' properties="cover-image"' if n == 1 else "") + "/>"
+        )
+        # The cover stands alone; then pairs, the first page of each on the near side.
+        spread = "rendition:page-spread-center" if n == 1 else f"page-spread-{first if n % 2 == 0 else second}"
+        refs.append(f'<itemref idref="p{n}" properties="{spread}"/>')
+    spine_attr = ' page-progression-direction="rtl"' if rtl else ""
+    modified = datetime(2026, 1, 1, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="{lang}"
+  prefix="rendition: http://www.idpf.org/vocab/rendition/#">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>{title}</dc:title>
+    <dc:creator>Ada Fixture</dc:creator>
+    <dc:language>{lang}</dc:language>
+    <dc:identifier id="uid">urn:uuid:7d1d9a6e-0000-4000-8000-{zlib.crc32(filename.encode()):012d}</dc:identifier>
+    <meta property="dcterms:modified">{modified}</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:spread">landscape</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    {chr(10).join(items)}
+  </manifest>
+  <spine{spine_attr}>{"".join(refs)}</spine>
+</package>"""
+    toc = [(1, "Cover"), (2, "Morning"), (6, "Evening")]
+    nav_items = "".join(f'<li><a href="p{n}.xhtml">{t}</a></li>' for n, t in toc if n <= pages)
+    nav = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="{lang}">
+<head><title>Contents</title></head>
+<body><nav epub:type="toc"><ol>{nav_items}</ol></nav></body></html>"""
+    files = [("META-INF/container.xml", CONTAINER), ("OEBPS/content.opf", opf), ("OEBPS/nav.xhtml", nav)] + files
+    _write_epub(os.path.join(dest, filename), files)
+
+
+def corrupt(dest):
+    good = io.BytesIO()
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml", CONTAINER)
+        z.writestr("OEBPS/filler.bin", os.urandom(4096))
+    data = good.getvalue()
+    with open(os.path.join(dest, "corrupt.epub"), "wb") as f:
+        f.write(data[: len(data) // 2])  # truncated: central directory missing
+
+
+# ---------------------------------------------------------------------------
+# Images
+
+
+def page_image(label, size=(1200, 1800), color="#F5EEE1", fmt="JPEG"):
+    """Returns encoded image bytes: a flat page with a big label and a frame."""
+    img = Image.new("RGB", size, color)
+    d = ImageDraw.Draw(img)
+    w, h = size
+    d.rectangle([40, 40, w - 40, h - 40], outline="#3B2A1E", width=8)
+    try:
+        font = ImageFont.load_default(size=min(w, h) // 6)
+    except TypeError:  # Pillow < 10.1
+        font = ImageFont.load_default()
+    d.text((w // 2, h // 2), label, fill="#3B2A1E", font=font, anchor="mm")
+    out = io.BytesIO()
+    img.save(out, fmt)
+    return out.getvalue()
+
+
+COMICINFO = """<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Title>{title}</Title>
+  <Series>{series}</Series>
+  <Number>{number}</Number>
+  <Writer>Ada Fixture</Writer>
+  <Year>2026</Year>
+  <Summary>A generated comic used to test the CBZ pipeline.</Summary>
+  <Manga>{manga}</Manga>
+  <PageCount>{pages}</PageCount>
+  <Pages>
+    <Page Image="0" Type="FrontCover" />
+  </Pages>
+</ComicInfo>"""
+
+
+def cbz_with_comicinfo(dest):
+    path = os.path.join(dest, "Sample Series", "Sample Series 001.cbz")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fmts = ["JPEG", "PNG", "WEBP"]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        n = 8
+        for i in range(n):
+            fmt = fmts[i % 3]
+            ext = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[fmt]
+            label = "Cover" if i == 0 else str(i)
+            size = (2400, 1800) if i == 4 else (1200, 1800)  # page 4 is a double-page spread
+            z.writestr(f"{i:03d}.{ext}", page_image(label, size, PAGE_COLORS[i % len(PAGE_COLORS)], fmt))
+        z.writestr("ComicInfo.xml", COMICINFO.format(title="The First One", series="Sample Series", number=1, manga="No", pages=n))
+
+
+def cbz_nested_natural_sort(dest):
+    path = os.path.join(dest, "Sample Series", "Sample Series 002.cbz")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        for i in [1, 2, 10, 11, 3]:  # natural order must be 1,2,3,10,11
+            z.writestr(f"Sample Series 002/pages/{i}.jpg", page_image(f"p{i}", color=PAGE_COLORS[i % len(PAGE_COLORS)]))
+        z.writestr("__MACOSX/Sample Series 002/pages/._1.jpg", b"\x00junk")
+        z.writestr("Sample Series 002/Thumbs.db", b"junk")
+        z.writestr("Sample Series 002/readme.txt", "not an image")
+
+
+def cbz_manga(dest):
+    path = os.path.join(dest, "manga-rtl.cbz")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        for i in range(6):
+            z.writestr(f"{i + 1:02d}.png", page_image(f"R{i + 1}", color=PAGE_COLORS[i], fmt="PNG"))
+        z.writestr("ComicInfo.xml", COMICINFO.format(title="Right to Left", series="Manga Fixture", number=1, manga="YesAndRightToLeft", pages=6))
+
+
+# ---------------------------------------------------------------------------
+
+
+def sections_one_file(dest):
+    """Chapter 1 is one file holding three sections; the contents link to them by
+    #id, as many textbooks do. Each section is long enough to span several
+    Readium positions, so each should start at its own position."""
+    sections = "\n".join(
+        f'<section id="s{i}"><h2>1.{i} Section {i}</h2>\n' + "\n".join(f"<p>{LOREM}</p>" for _ in range(12)) + "</section>"
+        for i in range(1, 4)
+    )
+    ch1 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head><title>Chapter 1</title></head>
+<body><h1>1 Introduction</h1>
+{sections}
+</body></html>"""
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="en">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Sections in One File</dc:title>
+    <dc:creator>Ada Fixture</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:identifier id="uid">urn:uuid:7d1d9a6e-0000-4000-8000-000000000105</dc:identifier>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+</package>"""
+    nav = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+<head><title>Contents</title></head>
+<body><nav epub:type="toc"><ol>
+  <li><a href="ch1.xhtml">1 Introduction</a><ol>
+    <li><a href="ch1.xhtml#s1">1.1 Section 1</a></li>
+    <li><a href="ch1.xhtml#s2">1.2 Section 2</a></li>
+    <li><a href="ch1.xhtml#s3">1.3 Section 3</a></li>
+  </ol></li>
+  <li><a href="ch2.xhtml">2 Next Chapter</a></li>
+</ol></nav></body></html>"""
+    files = [
+        ("META-INF/container.xml", CONTAINER),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/ch1.xhtml", ch1),
+        ("OEBPS/ch2.xhtml", _chapter("2 Next Chapter", [LOREM] * 6)),
+    ]
+    _write_epub(os.path.join(dest, "sections-one-file.epub"), files)
+
+
+# ---------------------------------------------------------------------------
+# PDF (written by hand: no library needed)
+
+
+def _pdf_text(s):
+    return "(" + s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
+
+
+def _write_pdf(path, pages, *, info=None, outline=None):
+    """pages: list of (width, height, content stream str). outline: nested
+    [(title, page_index, children)]. Writes one Helvetica font for every page."""
+    objects = []  # index i holds object i+1
+
+    def add(body):
+        objects.append(body)
+        return len(objects)
+
+    def reserve():
+        objects.append(None)
+        return len(objects)
+
+    catalog, pages_id = reserve(), reserve()
+    font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    page_ids = []
+    for width, height, content in pages:
+        data = content.encode("latin-1")
+        stream = add(f"<< /Length {len(data)} >>\nstream\n" + content + "\nendstream")
+        page_ids.append(add(f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width} {height}] "
+                            f"/Resources << /Font << /F1 {font} 0 R >> >> /Contents {stream} 0 R >>"))
+    objects[pages_id - 1] = f"<< /Type /Pages /Kids [{' '.join(f'{p} 0 R' for p in page_ids)}] /Count {len(page_ids)} >>"
+
+    extra = ""
+    if outline:
+        root = reserve()
+
+        def items(entries, parent):
+            ids = [reserve() for _ in entries]
+            total = 0
+            for i, (title, page, children) in enumerate(entries):
+                fields = [f"/Title {_pdf_text(title)}", f"/Parent {parent} 0 R", f"/Dest [{page_ids[page]} 0 R /Fit]"]
+                if i > 0:
+                    fields.append(f"/Prev {ids[i - 1]} 0 R")
+                if i + 1 < len(ids):
+                    fields.append(f"/Next {ids[i + 1]} 0 R")
+                if children:
+                    first, last, count = items(children, ids[i])
+                    fields += [f"/First {first} 0 R", f"/Last {last} 0 R", f"/Count {count}"]
+                    total += count
+                objects[ids[i] - 1] = "<< " + " ".join(fields) + " >>"
+                total += 1
+            return ids[0], ids[-1], total
+
+        first, last, count = items(outline, root)
+        objects[root - 1] = f"<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {count} >>"
+        extra = f" /Outlines {root} 0 R /PageMode /UseOutlines"
+    objects[catalog - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R{extra} >>"
+    trailer_info = ""
+    if info:
+        info_id = add("<< " + " ".join(f"/{k} {_pdf_text(v)}" for k, v in info.items()) + " >>")
+        trailer_info = f" /Info {info_id} 0 R"
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{body}\nendobj\n".encode("latin-1")
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root {catalog} 0 R{trailer_info} >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+def _pdf_text_page(heading, number, width=432, height=648, lines=30):
+    words = ("field notes on hedgerows moss lichen and the slow work of rain on old stone walls "
+             "where wrens nest and the light comes late in winter").split()
+    body = [" ".join(words[(i * 7 + j) % len(words)] for j in range(9)).capitalize() + "." for i in range(lines)]
+    text = " Tj T* ".join(_pdf_text(line) for line in body)
+    content = f"BT /F1 11 Tf 14 TL 54 {height - 110} Td {text} Tj ET"
+    if heading:
+        content = f"BT /F1 22 Tf 54 {height - 72} Td {_pdf_text(heading)} Tj ET\n" + content
+    return width, height, content + f"\nBT /F1 9 Tf {width / 2 - 4} 30 Td ({number}) Tj ET"
+
+
+def pdf_field_guide(dest):
+    cover = (432, 648, "0.70 0.33 0.16 rg 0 0 432 648 re f\n0.96 0.93 0.88 rg 36 300 360 4 re f\n"
+                       "BT /F1 34 Tf 0.96 0.93 0.88 rg 36 400 Td (A Small Field Guide) Tj ET\n"
+                       "BT /F1 16 Tf 0.96 0.93 0.88 rg 36 260 Td (Ada Fixture) Tj ET")
+    headings = {1: "Part One", 2: "Chapter 1: Hedgerows", 4: "Chapter 2: Moss", 7: "Part Two",
+                8: "Chapter 3: Stone Walls", 11: "Notes"}
+    pages = [cover] + [_pdf_text_page(headings.get(i), i + 1) for i in range(1, 12)]
+    _write_pdf(
+        os.path.join(dest, "field-guide.pdf"),
+        pages,
+        info={"Title": "A Small Field Guide", "Author": "Ada Fixture", "Subject": "A twelve-page PDF for the scanner and readers.",
+              "CreationDate": "D:20190314120000Z", "Producer": "make_fixtures.py"},
+        outline=[
+            ("Cover", 0, []),
+            ("Part One", 1, [("Chapter 1: Hedgerows", 2, []), ("Chapter 2: Moss", 4, [])]),
+            ("Part Two", 7, [("Chapter 3: Stone Walls", 8, [])]),
+            ("Notes", 11, []),
+        ],
+    )
+
+
+def pdf_untitled(dest):
+    pages = [_pdf_text_page("Draft", 1), _pdf_text_page("A wide table", 2, width=792, height=612, lines=20),
+             _pdf_text_page(None, 3)]
+    _write_pdf(os.path.join(dest, "untitled.pdf"), pages, info={"Title": "Microsoft Word - draft3.docx"})
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    root = sys.argv[1]
+    books = os.path.join(root, "Books", "Fixtures")
+    comics = os.path.join(root, "Comics")
+    # Generated folders are rebuilt from scratch; downloaded books are left alone.
+    for d in (books, comics):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+
+    epub2_ncx_only(books)
+    epub3(
+        books,
+        "rtl-arabic.epub",
+        title="كتاب تجريبي",
+        author="مؤلف تجريبي",
+        lang="ar",
+        rtl=True,
+        paragraphs=["هذا نص تجريبي لاختبار اتجاه الصفحات من اليمين إلى اليسار وحفظ موضع القراءة بين الأجهزة."] * 20,
+    )
+    epub3(books, "no-cover.epub", title="A Book Without a Cover", author="Ada Fixture")
+    epub3(
+        books,
+        "with-cover.epub",
+        title="A Book With a Cover",
+        author="Ada Fixture",
+        cover_png=page_image("Cover", (600, 900), "#B4532A", "PNG"),
+    )
+    corrupt(books)
+    sections_one_file(books)
+    fixed_layout(books, "picture-book.epub", title="A Fox in the Grass")
+    fixed_layout(books, "manga-fixed-layout.epub", title="Manga Fixture: Fixed Layout", rtl=True)
+    pdf_field_guide(books)
+    pdf_untitled(books)
+
+    cbz_with_comicinfo(comics)
+    cbz_nested_natural_sort(comics)
+    cbz_manga(comics)
+    print(f"fixtures written to {books} and {comics}")
+
+
+if __name__ == "__main__":
+    main()

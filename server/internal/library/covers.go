@@ -1,0 +1,156 @@
+package library
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	_ "image/gif" // cover formats
+	"image/jpeg"
+	_ "image/png" //
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/readium/go-toolkit/pkg/fetcher"
+	"github.com/readium/go-toolkit/pkg/manifest"
+	"github.com/readium/go-toolkit/pkg/pub"
+	"github.com/readium/go-toolkit/pkg/util/url"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp" // cover format
+
+	"monterrey/server/internal/comics"
+)
+
+// Cover sizes, by width in pixels. Grid covers render ~121pt wide (×2 for
+// retina); the detail hero is 190pt (×2.5).
+var CoverSizes = map[string]int{"sm": 260, "md": 480}
+
+// epubCover finds the cover image: the manifest link with rel=cover, else the
+// first image referenced by the first reading-order document.
+func epubCover(ctx context.Context, p *pub.Publication) []byte {
+	if l := p.Manifest.LinkWithRel("cover"); l != nil && l.MediaType != nil && l.MediaType.IsBitmap() {
+		if data := readLink(ctx, p, *l); data != nil {
+			return data
+		}
+	}
+	if len(p.Manifest.ReadingOrder) == 0 {
+		return nil
+	}
+	first := p.Manifest.ReadingOrder[0]
+	res := p.Get(ctx, first)
+	doc, rerr := fetcher.ReadResourceAsString(ctx, res)
+	res.Close()
+	if rerr != nil {
+		return nil
+	}
+	m := imgRefRE.FindStringSubmatch(doc)
+	if m == nil {
+		return nil
+	}
+	ref := m[1]
+	if ref == "" {
+		ref = m[2]
+	}
+	resolved := path.Join(path.Dir(first.Href.String()), ref)
+	u, err := url.URLFromDecodedPath(resolved)
+	if err != nil {
+		return nil
+	}
+	l := p.LinkWithHref(u)
+	if l == nil {
+		return nil
+	}
+	return readLink(ctx, p, *l)
+}
+
+var imgRefRE = regexp.MustCompile(`(?is)<img[^>]+src\s*=\s*["']([^"']+)["']|<image[^>]+(?:xlink:)?href\s*=\s*["']([^"']+)["']`)
+
+func readLink(ctx context.Context, p *pub.Publication, l manifest.Link) []byte {
+	res := p.Get(ctx, l)
+	defer res.Close()
+	data, err := res.Read(ctx, 0, 0)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	return data
+}
+
+// CoverPath is where a cover size is cached.
+func CoverPath(dataDir, bookID, size string) string {
+	return filepath.Join(dataDir, "covers", bookID[:2], bookID+"-"+size+".jpg")
+}
+
+// writeCovers decodes the original cover and writes JPEG thumbnails for each size.
+// (The standard library has no WebP encoder; JPEG keeps the image CGO-free.)
+func writeCovers(dataDir, bookID string, original []byte) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("cover parser panic: %v", r)
+		}
+	}()
+	img, err := comics.Decode(bytes.NewReader(original))
+	if err != nil {
+		return fmt.Errorf("decode cover: %w", err)
+	}
+	for name, width := range CoverSizes {
+		out := resize(img, width)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 85}); err != nil {
+			return err
+		}
+		dst := CoverPath(dataDir, bookID, name)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		tmp := dst + ".tmp"
+		if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resize scales img to the given width (never upscales), preserving aspect ratio.
+func resize(img image.Image, width int) image.Image {
+	b := img.Bounds()
+	if b.Dx() <= width {
+		return img
+	}
+	h := b.Dy() * width / b.Dx()
+	dst := image.NewRGBA(image.Rect(0, 0, width, h))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+	return dst
+}
+
+// ResizeTo is resize exported for page streaming.
+func ResizeTo(img image.Image, width int) image.Image { return resize(img, width) }
+
+func removeCovers(dataDir, bookID string) {
+	for name := range CoverSizes {
+		_ = os.Remove(CoverPath(dataDir, bookID, name))
+	}
+}
+
+// formatOf decides by extension.
+// comicFormats are the formats a comics-only library indexes.
+var comicFormats = map[string]bool{"cbz": true, "cbr": true}
+
+func formatOf(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".epub":
+		return "epub"
+	case ".cbz":
+		return "cbz"
+	case ".cbr":
+		return "cbr"
+	case ".pdf":
+		return "pdf"
+	}
+	return ""
+}

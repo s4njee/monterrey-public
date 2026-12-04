@@ -1,0 +1,680 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'api.dart';
+import 'downloads.dart';
+import 'local_library.dart';
+import 'models.dart';
+import 'reading_defaults.g.dart';
+import 'reading_settings.dart';
+import 'reading_sync.dart';
+import 'sync_client.dart';
+import 'sync_journal.dart';
+
+class Session extends ChangeNotifier {
+  Session(
+    this.local, {
+    FlutterSecureStorage storage = const FlutterSecureStorage(),
+  }) : _secure = storage,
+       downloads = Downloads(local),
+       journal = SyncJournal(local) {
+    downloads.completed.addListener(_downloadsChanged);
+  }
+
+  final LocalLibrary local;
+  final Downloads downloads;
+  final SyncJournal journal;
+  SyncClient? _sync;
+  SyncSnapshot _snapshot = SyncSnapshot([], []);
+  int _snapshotRequest = 0;
+  int _issuedAt = 0;
+  int? _deviceId;
+  int? lastSyncedAt;
+  int get pendingChanges => _snapshot.pending.length;
+  final syncUpdates = ValueNotifier(0);
+  final FlutterSecureStorage _secure;
+  static const _sessionKey = 'monterrey.session';
+  Future<void> _writes = Future.value();
+
+  Uri? server;
+  String? username;
+  String? _token;
+  int? _userId;
+  MonterreyApi? api;
+  bool ready = false;
+  AppError? startupError;
+  ThemeMode theme = ThemeMode.system;
+
+  /// Reading settings shared with the user's other devices (`/api/me/settings`).
+  ReadingSettings reading = const ReadingSettings();
+  int _readingAt = 0; // client time (ms) of `reading`
+  bool _readingDirty = false; // changed here, not yet on the server
+  Future<void>? _readingSync;
+
+  /// Learned reading speed; 250 until the server has measured enough pages.
+  double wordsPerMinute = 250;
+  final List<Json> _speedSamples = [];
+  Set<String> _downloaded = {};
+  Map<String, Json> _states = {};
+
+  String get account => storageKey('$server|$_userId');
+  bool get authenticated => api != null;
+  bool downloaded(Book book) => _downloaded.contains(book.id);
+  Book withLocalState(Book book) => book.withState(
+    _snapshot.mergedBook(book.id, {...book.state, ...?_states[book.id]}),
+  );
+
+  int _timestamp([int after = 0]) =>
+      _issuedAt = max(SyncClient.now(), max(_issuedAt + 1, after + 1));
+
+  Future<bool> syncNow({bool flushProgress = false}) async {
+    unawaited(syncReading());
+    return _sync?.run(flushProgress: flushProgress) ?? false;
+  }
+
+  @override
+  void dispose() {
+    _sync?.close();
+    api?.close();
+    syncUpdates.dispose();
+    downloads.dispose();
+    super.dispose();
+  }
+
+  Future<void> initialize() async {
+    startupError = null;
+    try {
+      final raw = await _secure.read(key: _sessionKey);
+      if (raw != null) {
+        final saved = jsonDecode(raw) as Json;
+        server = serverAddress(saved['server'] as String);
+        username = saved['username'] as String?;
+        _userId = saved['id'] as int?;
+        _token = saved['token'] as String?;
+        _deviceId = saved['deviceId'] as int?;
+        if (_token != null && _userId != null) {
+          await _loadAccount();
+          _setApi();
+        }
+      }
+      ready = true;
+    } catch (_) {
+      startupError = const AppError(
+        'Your local library could not open. Try again.',
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persist() {
+    final data = server == null
+        ? null
+        : jsonEncode({
+            'server': server.toString(),
+            if (_userId != null) 'id': _userId,
+            if (username != null) 'username': username,
+            if (_token != null) 'token': _token,
+            if (_deviceId != null) 'deviceId': _deviceId,
+          });
+    final write = _writes.then(
+      (_) => data == null
+          ? _secure.delete(key: _sessionKey)
+          : _secure.write(key: _sessionKey, value: data),
+    );
+    _writes = write.catchError((Object _) {});
+    return write;
+  }
+
+  Future<void> connect(String input) async {
+    final address = serverAddress(input);
+    final probe = MonterreyApi(address);
+    try {
+      await probe.check();
+    } finally {
+      probe.close();
+    }
+    server = address;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> changeServer() async {
+    server = null;
+    _userId = null;
+    username = null;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> signIn(String name, String password) async {
+    final login = MonterreyApi(server!);
+    try {
+      final result = await login.login(name.trim(), password);
+      final user = result['user'] as Json;
+      _userId = user['id'] as int;
+      username = user['username'] as String;
+      _token = result['token'] as String;
+      _deviceId = (result['device'] as Json?)?['id'] as int?;
+      await _loadAccount();
+      await _persist();
+      _setApi();
+      notifyListeners();
+    } finally {
+      login.close();
+    }
+  }
+
+  void _setApi() {
+    final token = _token;
+    final client = api = MonterreyApi(
+      server!,
+      token: token,
+      onUnauthorized: () {
+        if (_token == token) unawaited(_expire().catchError((Object _) {}));
+      },
+    );
+    final key = account;
+    _sync?.close();
+    _sync = SyncClient(
+      account: key,
+      api: client,
+      journal: journal,
+      deviceId: _deviceId,
+      onChanged: () => _refreshSync(key),
+    )..schedule(Duration.zero);
+    unawaited(syncReading());
+  }
+
+  /// Changes the password, then signs this device straight back in: the server
+  /// signs out every session and device, so only the others need to sign in again.
+  Future<void> changePassword(String current, String next) async {
+    final client = api;
+    final name = username;
+    if (client == null || name == null) {
+      throw const AppError('Your session expired. Sign in again.');
+    }
+    await client.changePassword(current, next);
+    // Our token is revoked too. Stop syncing with it, and clear it so its late 401s
+    // (see _setApi) don't sign out the session we are about to create.
+    _sync?.close();
+    _sync = null;
+    _token = null;
+    try {
+      await signIn(name, next);
+    } catch (_) {
+      await _expire();
+      throw const AppError(
+        'Your password was changed. Sign in again with the new password.',
+      );
+    } finally {
+      if (!identical(api, client)) client.close();
+    }
+  }
+
+  Future<void> _expire() async {
+    final key = account;
+    _sync?.close();
+    _sync = null;
+    api?.close();
+    api = null;
+    _token = null;
+    _deviceId = null;
+    notifyListeners();
+    await _persist();
+    await downloads.cancelAccount(key);
+  }
+
+  Future<void> signOut({required bool removeDownloads}) async {
+    final client = api;
+    final key = account;
+    if (client == null) return;
+    try {
+      await client.logout();
+    } on AppError catch (error) {
+      if (!error.unreachable && error.status != 401) rethrow;
+    }
+    await downloads.cancelAccount(key);
+    if (removeDownloads) {
+      for (final book in await local.downloadRecords(key)) {
+        await downloads.remove(key, book);
+      }
+    }
+    if (api == client) await _expire();
+  }
+
+  Future<void> _loadAccount() async {
+    final key = account;
+    _states = await local.states(key);
+    await _refreshSync(key);
+    final localClock = _states.values.fold(
+      0,
+      (at, state) => max(at, state['progressUpdatedAt'] as int? ?? 0),
+    );
+    _issuedAt = _snapshot.pending.fold(
+      localClock,
+      (at, record) => max(at, record.updatedAt),
+    );
+
+    _downloaded = await _downloadIds(key);
+    final savedTheme = await local.setting(key, 'theme');
+    theme = ThemeMode.values.firstWhere(
+      (mode) => mode.name == savedTheme,
+      orElse: () => ThemeMode.system,
+    );
+    final savedReading = await local.setting(key, 'reading');
+    if (savedReading != null) {
+      // Stored without "v" before format v2 (M5): converted by fromJson.
+      reading = ReadingSettings.fromJson(jsonDecode(savedReading) as Json);
+      _readingAt =
+          int.tryParse(await local.setting(key, 'readingAt') ?? '') ?? 0;
+      _readingDirty = await local.setting(key, 'readingDirty') == 'true';
+    } else {
+      // M2 stored a 5-step text size, which was steps 1–5 of the M5 scale.
+      final old = int.tryParse(await local.setting(key, 'textSize') ?? '');
+      reading = old == null
+          ? const ReadingSettings()
+          : ReadingSettings.fromV1({'textSize': (old + 1).clamp(0, 6)});
+      _readingAt = 0;
+      _readingDirty = false;
+    }
+    wordsPerMinute =
+        double.tryParse(await local.setting(key, 'wpm') ?? '') ?? 250;
+  }
+
+  Future<Set<String>> _downloadIds(String key) async => {
+    for (final book in await local.downloadRecords(key))
+      if (downloads.has(key, book)) book.id,
+  };
+
+  void _downloadsChanged() {
+    // A worker can finish while nobody is waiting for its result.
+    final key = account;
+    unawaited(
+      _downloadIds(key)
+          .then((ids) {
+            if (account == key && !setEquals(ids, _downloaded)) {
+              _downloaded = ids;
+              notifyListeners();
+            }
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  Future<void> setTheme(ThemeMode value) async {
+    theme = value;
+    notifyListeners();
+    await local.setSetting(account, 'theme', value.name);
+  }
+
+  /// Changes the reading settings here and queues them for the user's other devices.
+  Future<void> setReading(ReadingSettings value) async {
+    if (value == reading) return;
+    reading = value;
+    _readingAt = _timestamp(_readingAt);
+    _readingDirty = true;
+    notifyListeners();
+    await _storeReading(account);
+    unawaited(syncReading());
+  }
+
+  Future<void> _storeReading(String key) async {
+    await local.setSetting(
+      key,
+      'reading',
+      jsonEncode({'v': ReadingDefaults.version, ...reading.toJson()}),
+    );
+    await local.setSetting(key, 'readingAt', '$_readingAt');
+    await local.setSetting(key, 'readingDirty', '$_readingDirty');
+  }
+
+  /// Exchanges reading settings and speed samples with the server. Last write
+  /// wins by client time, so a change made offline is kept unless another
+  /// device made a newer one.
+  Future<void> syncReading() =>
+      _readingSync ??= _syncReading().whenComplete(() => _readingSync = null);
+
+  Future<void> _syncReading() async {
+    final client = api;
+    final key = account;
+    if (client == null) return;
+    try {
+      final sentAt = _readingAt;
+      final sent = _readingDirty;
+      final Json result = sent
+          ? await client.saveReadingSettings(reading.toJson(), sentAt)
+          : await client.readingSettings();
+      // A change made here during the request is sent by the next sync.
+      if (api != client || _readingAt != sentAt) return;
+      final at = result['updatedAt'] as int? ?? 0;
+      // After a PUT the server returns the winner (ours, or a newer device's).
+      if (sent || at > _readingAt) {
+        final remote = ReadingSettings.fromJson(
+          result['settings'] as Json,
+          version: result['version'] as int?,
+        );
+        final changed = remote != reading;
+        reading = remote;
+        _readingAt = max(at, sentAt);
+        _readingDirty = false;
+        await _storeReading(key);
+        if (changed) notifyListeners();
+      }
+      if (_speedSamples.isNotEmpty) {
+        final batch = List<Json>.of(_speedSamples);
+        _speedSamples.clear();
+        final speed = await client.readingSpeed(batch);
+        wordsPerMinute =
+            (speed['wordsPerMinute'] as num?)?.toDouble() ?? wordsPerMinute;
+        await local.setSetting(key, 'wpm', '$wordsPerMinute');
+      }
+    } on AppError {
+      // Offline or signed out: the settings stay marked for the next sync.
+    }
+  }
+
+  /// Records time spent on pages just read (words ÷ seconds) for the learned
+  /// reading speed. Samples are sent with the next sync; the server drops pauses.
+  void recordReading({required double words, required double seconds}) {
+    if (words <= 0 || seconds < 3 || seconds > 300) return;
+    _speedSamples.add({'words': words, 'seconds': seconds});
+    if (_speedSamples.length >= 20) unawaited(syncReading());
+  }
+
+  Future<List<Book>> offlineBooks() async => [
+    for (final book in await local.downloadRecords(account))
+      if (downloads.has(account, book)) withLocalState(book),
+  ];
+
+  Future<Book> detail(Book summary) async {
+    final key = account;
+    final client = api;
+    final cached = await local.cachedBook(key, summary.id);
+    try {
+      if (client == null) throw const AppError('Sign in again.', status: 401);
+      final fresh = await client.detail(summary.id);
+      final same = cached != null && cached.size == fresh.size;
+      final record = Book({
+        ...fresh.json,
+        if (same) ...{
+          'localPositions': cached.positions,
+          'localComicPages': cached.comicPages
+              .map((page) => page.json)
+              .toList(),
+        },
+      });
+      // A downloaded copy keeps the server's latest details (contents, section
+      // positions, metadata) while the file itself is unchanged.
+      if (same && downloads.has(key, cached) && account == key) {
+        await local.cacheBook(key, record);
+      }
+      return withLocalState(record);
+    } on AppError catch (error) {
+      if (cached == null ||
+          !downloads.has(key, cached) ||
+          (!error.unreachable && error.status != 404)) {
+        rethrow;
+      }
+      return withLocalState(cached);
+    }
+  }
+
+  // Cache both thumbnail sizes. Callers share in-flight requests for each cover.
+  final _covers = <String, Future<File?>>{};
+  Future<File?> cover(Book book, {bool large = false}) async {
+    final path = book.cover(large: large);
+    if (path == null) return null;
+    final client = api;
+    final file = local.cover(account, path);
+    if (await file.exists()) return file;
+    if (client == null) return null;
+    return _covers.putIfAbsent(file.path, () async {
+      try {
+        final bytes = await client.bytes(path);
+        if (bytes.isEmpty) return null;
+        await file.parent.create(recursive: true);
+        final temporary = File('${file.path}.tmp');
+        await temporary.writeAsBytes(bytes);
+        return await temporary.rename(file.path);
+      } on AppError {
+        return null;
+      } finally {
+        _covers.remove(file.path);
+      }
+    });
+  }
+
+  Future<Book> downloadBook(Book book) async {
+    final key = account;
+    if (downloads.has(key, book)) {
+      return withLocalState(await local.cachedBook(key, book.id) ?? book);
+    }
+    final client = api;
+    if (client == null) throw const AppError('Sign in to download this book.');
+    final cached = await local.cachedBook(key, book.id);
+    if (downloads.has(key, cached ?? book)) {
+      return withLocalState(cached ?? book);
+    }
+    final detail = book.file.isEmpty ? await client.detail(book.id) : book;
+    // Comics keep their page list and EPUBs their positions for offline
+    // reading; a PDF's pages are its positions.
+    final record = Book({
+      ...detail.json,
+      if (detail.comic)
+        'localComicPages': (await client.pages(book.id))['pages']
+      else if (!detail.pdf)
+        'localPositions': (await client.positions(book.id))['positions'],
+    });
+    await local.cacheBook(key, record);
+    try {
+      await downloads.get(
+        key,
+        record,
+        client,
+        sessionIsCurrent: () => api == client,
+      );
+      if (api != client) {
+        throw const AppError('Sign in again to open this book.');
+      }
+      if (!downloads.has(key, record)) {
+        throw const AppError(
+          'The downloaded file does not match the server copy. Try again.',
+        );
+      }
+    } on AppError catch (error) {
+      if (error.status == 401 && api == client) await _expire();
+      rethrow;
+    }
+    _downloaded.add(book.id);
+    notifyListeners();
+    // Fetch offline art alongside the completed download.
+    await Future.wait([cover(record), cover(record, large: true)]);
+    return withLocalState(record);
+  }
+
+  Future<void> removeDownload(Book book) async {
+    await downloads.remove(account, book);
+    _downloaded.remove(book.id);
+    notifyListeners();
+  }
+
+  Future<void> _refreshSync(String key) async {
+    final request = ++_snapshotRequest;
+    final snapshot = await journal.snapshot(key);
+    final time = await local.setting(key, 'syncedAt');
+    if (account != key || request != _snapshotRequest) return;
+    _snapshot = snapshot;
+    lastSyncedAt = int.tryParse(time ?? '');
+    syncUpdates.value++;
+  }
+
+  Future<ReadingResume> readingResume(Book book) async {
+    final fallback = _snapshot.remoteBook(book.id);
+    var remote = fallback;
+    final client = api;
+    if (client != null) {
+      try {
+        final fresh = await client
+            .progress(book.id)
+            .timeout(const Duration(seconds: 2));
+        if ((fresh['progressUpdatedAt'] as int? ?? 0) >=
+            (fallback['progressUpdatedAt'] as int? ?? 0)) {
+          remote = fresh;
+        }
+      } on AppError {
+        // The cursor cache is available without the server.
+      } on TimeoutException {
+        // Begin reading while the network request finishes.
+      }
+    }
+    final here = _states[book.id] ?? {};
+    return chooseReadingResume(here, remote, book.pageCount);
+  }
+
+  Future<void> rememberRemote(String key, String id, Json progress) async {
+    final locator = progress['locator'] as Json;
+    final amount = (progress['totalProgression'] as num?)?.toDouble() ?? 0;
+    final updatedAt = progress['progressUpdatedAt'] as int? ?? 0;
+    await local.savePosition(key, id, locator, amount, updatedAt: updatedAt);
+    _updateLocalState(key, id, {
+      'locator': locator,
+      'totalProgression': amount,
+      'progressUpdatedAt': updatedAt,
+    });
+  }
+
+  Future<void> markOpened(Book book) async {
+    final key = account;
+    final state = _snapshot.remoteBook(book.id);
+    final updatedAt = _timestamp(
+      max(
+        state['openedUpdatedAt'] as int? ?? 0,
+        state['statusUpdatedAt'] as int? ?? 0,
+      ),
+    );
+    final opened = updatedAt ~/ 1000;
+    await local.transaction(() async {
+      await local.markOpened(key, book.id, opened);
+      await journal.enqueue(
+        key,
+        SyncRecord(SyncKind.status, book.id, '', updatedAt, {
+          'status': 'reading',
+        }),
+      );
+      await journal.enqueue(
+        key,
+        SyncRecord(SyncKind.opened, book.id, '', updatedAt, {'opened': true}),
+      );
+    });
+    _updateLocalState(key, book.id, {
+      'lastOpenedAt': opened,
+      'status': 'reading',
+    });
+    await _queued(key);
+  }
+
+  Future<void> setStatus(Book book, String status) async {
+    final key = account;
+    final updatedAt = _timestamp(
+      _snapshot.remoteBook(book.id)['statusUpdatedAt'] as int? ?? 0,
+    );
+    await local.transaction(() async {
+      await local.setStatus(key, book.id, status);
+      await journal.enqueue(
+        key,
+        SyncRecord(SyncKind.status, book.id, '', updatedAt, {'status': status}),
+      );
+    });
+    _updateLocalState(key, book.id, {'status': status});
+    await _queued(key);
+  }
+
+  // Readers retain their account key even if a concurrent request expires a session.
+  Future<void> savePosition(
+    String key,
+    String id,
+    Json locator,
+    double progress, {
+    int after = 0,
+  }) async {
+    final updatedAt = _timestamp(after);
+    final data = {'locator': locator, 'totalProgression': progress};
+    await local.transaction(() async {
+      await local.savePosition(
+        key,
+        id,
+        locator,
+        progress,
+        updatedAt: updatedAt,
+      );
+      await journal.enqueue(
+        key,
+        SyncRecord(SyncKind.progress, id, '', updatedAt, data),
+      );
+    });
+    _updateLocalState(key, id, {...data, 'progressUpdatedAt': updatedAt});
+    await _queued(key);
+  }
+
+  void _updateLocalState(String key, String id, Json state) {
+    if (account == key) _states[id] = {...?_states[id], ...state};
+  }
+
+  List<SyncRecord> highlights(String id) =>
+      _snapshot.objects(SyncKind.highlight, bookId: id).values.toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+  Future<void> saveHighlight(
+    Book book,
+    String id,
+    Json data, {
+    int after = 0,
+  }) async {
+    final key = account;
+    await journal.enqueue(
+      key,
+      SyncRecord(SyncKind.highlight, book.id, id, _timestamp(after), data),
+    );
+    await _queued(key);
+  }
+
+  Map<String, List<Book>> collections() {
+    final collections = <String, List<Book>>{};
+    for (final item in _snapshot.objects(SyncKind.collection).values) {
+      final book = Book(item.value['book'] as Json);
+      (collections[item.id] ??= []).add(withLocalState(book));
+    }
+    final names = collections.keys.toList()..sort();
+    return {for (final name in names) name: collections[name]!};
+  }
+
+  Future<void> setCollection(
+    Book book,
+    String name, {
+    required bool remove,
+  }) async {
+    final key = account;
+    final previous = _snapshot.remote[(SyncKind.collection, book.id, name)];
+    final updatedAt = _timestamp(previous?.updatedAt ?? 0);
+    await journal.enqueue(
+      key,
+      SyncRecord(SyncKind.collection, book.id, name, updatedAt, {
+        'deleted': remove,
+        if (!remove) 'book': book.json,
+      }),
+    );
+    await _queued(key);
+  }
+
+  Future<void> _queued(String key) async {
+    if (account != key) return;
+    await _refreshSync(key);
+    if (account == key) _sync?.schedule();
+  }
+}

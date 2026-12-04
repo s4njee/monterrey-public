@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Android XML matches domains, not address ranges. Monterrey validates
+         the selected LAN origin before creating any cleartext request. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

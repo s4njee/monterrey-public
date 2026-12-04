@@ -1,0 +1,76 @@
+import 'models.dart';
+import 'sync_journal.dart';
+
+/// A note or highlight with what the notes list and export need.
+class NoteEntry {
+  NoteEntry(this.record, this.position);
+
+  final SyncRecord record;
+
+  /// Reading position, for ordering and the chapter heading.
+  final int position;
+
+  Json get locator => record.value['locator'] as Json? ?? {};
+  String get quote => (locator['text'] as Json?)?['highlight'] as String? ?? '';
+  String get note => (record.value['note'] as String? ?? '').trim();
+  String get color => record.value['color'] as String? ?? 'paper';
+  DateTime get updated => DateTime.fromMillisecondsSinceEpoch(record.updatedAt);
+}
+
+/// Groups a book's highlights by chapter, in reading order. [query] matches the
+/// quote or note (case-insensitive); [color] keeps one highlight colour.
+List<(String chapter, List<NoteEntry> notes)> groupNotes(
+  Book book,
+  List<SyncRecord> records, {
+  String query = '',
+  String? color,
+}) {
+  final q = query.trim().toLowerCase();
+  final entries = <NoteEntry>[];
+  for (final r in records) {
+    if (r.value['deleted'] == true) continue;
+    final locations = (r.value['locator'] as Json?)?['locations'] as Json?;
+    final position =
+        (locations?['position'] as num?)?.toInt() ??
+        (((locations?['totalProgression'] as num?) ?? 0) * book.pageCount)
+            .round();
+    final entry = NoteEntry(r, position);
+    if (color != null && entry.color != color) continue;
+    if (q.isNotEmpty &&
+        !entry.quote.toLowerCase().contains(q) &&
+        !entry.note.toLowerCase().contains(q)) {
+      continue;
+    }
+    entries.add(entry);
+  }
+  entries.sort((a, b) => a.position.compareTo(b.position));
+  final groups = <(String, List<NoteEntry>)>[];
+  for (final e in entries) {
+    final chapter = book.chapterAt(e.position)?.title ?? '';
+    if (groups.isEmpty || groups.last.$1 != chapter) groups.add((chapter, []));
+    groups.last.$2.add(e);
+  }
+  return groups;
+}
+
+/// Markdown for a book's notes (plan S5.3.2): chapter headings, each passage as
+/// a quote, the note below it, and the colour and date.
+String notesMarkdown(Book book, List<SyncRecord> records) {
+  final out = StringBuffer('# ${book.title}\n');
+  if (book.author.isNotEmpty) out.write('\n*${book.author}*\n');
+  final groups = groupNotes(book, records);
+  if (groups.isEmpty) out.write('\nNo notes or highlights yet.\n');
+  for (final (chapter, notes) in groups) {
+    out.write('\n## ${chapter.isEmpty ? 'Notes' : chapter}\n');
+    for (final n in notes) {
+      out.write('\n');
+      for (final line in n.quote.trim().split('\n')) {
+        out.write('> $line\n');
+      }
+      if (n.note.isNotEmpty) out.write('\n${n.note}\n');
+      final date = n.updated.toIso8601String().substring(0, 10);
+      out.write('\n<sub>Page ${n.position} · ${n.color} · $date</sub>\n');
+    }
+  }
+  return out.toString();
+}

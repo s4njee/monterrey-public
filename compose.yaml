@@ -1,0 +1,34 @@
+# Monterrey server. Copy .env.example to .env, set BOOKS_DIR, then: make up
+services:
+  monterrey:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: monterrey:latest
+    restart: unless-stopped
+    # Run as the owner of ./data (and a reader of BOOKS_DIR).
+    user: "${MONTERREY_UID:-1000}:${MONTERREY_GID:-1000}"
+    # Host networking so the server's mDNS advertisement (_monterrey._tcp) reaches the
+    # LAN; multicast doesn't cross Docker's bridge. The port is set by MONTERREY_LISTEN.
+    network_mode: host
+    environment:
+      MONTERREY_LISTEN: ":${MONTERREY_PORT:-8080}"
+      MONTERREY_NAME: ${MONTERREY_NAME:-}
+      MONTERREY_DISCOVERY: ${MONTERREY_DISCOVERY:-true}
+      MONTERREY_LIBRARIES: ${MONTERREY_LIBRARIES:-Library=/books}
+      MONTERREY_COMIC_LIBRARIES: ${MONTERREY_COMIC_LIBRARIES:-}
+      MONTERREY_UPLOADS_DIR: ${MONTERREY_UPLOADS_DIR:-}
+      MONTERREY_PUBLIC_URL: ${MONTERREY_PUBLIC_URL:-}
+      MONTERREY_LOG_LEVEL: ${MONTERREY_LOG_LEVEL:-info}
+      MONTERREY_SCAN_INTERVAL: ${MONTERREY_SCAN_INTERVAL:-6h}
+      MONTERREY_BACKUP_INTERVAL: ${MONTERREY_BACKUP_INTERVAL:-24h}
+      MONTERREY_BACKUP_KEEP: ${MONTERREY_BACKUP_KEEP:-14}
+      MONTERREY_PAGE_CACHE: ${MONTERREY_PAGE_CACHE:-2GB}
+      MONTERREY_MIN_FREE: ${MONTERREY_MIN_FREE:-1GB}
+      MONTERREY_ALLOW_REGISTRATION: ${MONTERREY_ALLOW_REGISTRATION:-false}
+      MONTERREY_TRUSTED_PROXIES: ${MONTERREY_TRUSTED_PROXIES:-}
+      MONTERREY_ADMIN_USER: ${MONTERREY_ADMIN_USER:-}
+      MONTERREY_ADMIN_PASSWORD: ${MONTERREY_ADMIN_PASSWORD:-}
+    volumes:
+      - ${BOOKS_DIR:?set BOOKS_DIR in .env}:/books:ro
+      - ${DATA_DIR:-./data}:/data

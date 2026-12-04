@@ -1,0 +1,8 @@
+# Extra book folders for this machine. Copy to compose.override.yaml (gitignored);
+# Docker Compose merges it with compose.yaml automatically. Mount each folder read-only
+# somewhere other than /books, then name it in MONTERREY_LIBRARIES in .env, e.g.
+#   MONTERREY_LIBRARIES=Library=/books,Home ebooks=/ebooks
+services:
+  monterrey:
+    volumes:
+      - /home/you/ebooks:/ebooks:ro

@@ -1,0 +1,24 @@
+/* Only target EPUBs that identify a chapter semantically. */
+[epub\:type~="chapter"] > h1:first-child,
+[epub\:type~="chapter"] > h2:first-child {
+  color: var(--USER__linkColor, inherit);
+  font: 600 0.7em/1.4 sans-serif;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+[epub\:type~="chapter"] > :is(h1, h2) + p:first-of-type::first-letter {
+  float: left;
+  font-size: 3.2em;
+  line-height: 0.85;
+  margin: 0.12em 0.12em 0 0;
+}
+
+/* Two pages (backlog A1.4): Readium CSS applies a column count only in pages at
+   least 60em wide. The app decides when two columns fit (as the web does, by
+   line length), so honour its choice at any width. */
+:root[style*="--USER__colCount: 2"] {
+  -webkit-column-count: 2 !important;
+  column-count: 2 !important;
+  -webkit-column-width: auto !important;
+  column-width: auto !important;
+}

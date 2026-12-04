@@ -1,0 +1,27 @@
+[package]
+name = "spike-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# gpui-pre uses std::mem::DropGuard (stable in 1.100).
+rust-version = "1.100"
+
+[dependencies]
+spike-core = { path = "../core" }
+# gpui-pre (Zed's GPUI, published by gpui-kit) without its component kit and assets.
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "x11"] }
+# The EPUB window: wry (WebKitGTK) hosted in a gpui window. X11/XWayland only on Linux.
+gpui-webview = "0.12.0"
+wry = "0.57.3"
+# Same major as gpui's own, so it unifies. No AVIF: gpui can't show it either.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+
+# Own workspace: see ../Cargo.toml. Same "small by construction" profile.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

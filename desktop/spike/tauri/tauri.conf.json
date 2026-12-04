@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Monterrey spike (Tauri)",
+  "version": "0.1.0",
+  "identifier": "dev.monterrey.spike.tauri",
+  "build": { "frontendDist": "../../../web/dist" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png"] }
+}

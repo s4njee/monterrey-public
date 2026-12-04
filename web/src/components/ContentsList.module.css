@@ -1,0 +1,42 @@
+.list, .children {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.children { padding-inline-start: var(--space-s18); }
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s12);
+  border-bottom: 1px solid var(--color-line);
+}
+.row a, .row button:not(.expand) {
+  flex: 1;
+  margin: 0;
+  padding: 14px 0;
+  text-align: start;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font: 400 16px var(--font-serif);
+  text-decoration: none;
+  cursor: pointer;
+}
+.row a:hover, .row button:hover, .row[data-active] a, .row[data-active] button {
+  color: var(--color-accent);
+}
+.caption {
+  color: var(--color-text-secondary);
+  font: 400 13px var(--font-sans);
+  flex-shrink: 0;
+}
+.expand {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--color-text-secondary);
+}

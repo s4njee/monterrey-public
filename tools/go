@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Runs the Go toolchain from a pinned Docker image, so Go doesn't need to be
+# installed on the host. Uses a host Go if one is on PATH (set MONTERREY_DOCKER_GO=1 to force Docker).
+set -euo pipefail
+GO_IMAGE="${GO_IMAGE:-golang:1.27-alpine}"
+# readium_nocloud drops go-toolkit's S3/GCS support (and ~45 MB of cloud SDKs).
+export GOFLAGS="${GOFLAGS:--tags=readium_nocloud}"
+if [[ -z "${MONTERREY_DOCKER_GO:-}" ]] && command -v go >/dev/null 2>&1 && [[ "$(command -v go)" != "$0" ]]; then
+  exec go "$@"
+fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REL="$(realpath --relative-to="$ROOT" "$PWD")"
+case "$REL" in ..*) echo "tools/go: run from inside the repo" >&2; exit 1;; esac
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/monterrey-go"
+mkdir -p "$CACHE/mod" "$CACHE/build"
+TTY=(); [[ -t 0 && -t 1 ]] && TTY=(-it)
+exec docker run --rm "${TTY[@]}" \
+  -u "$(id -u):$(id -g)" \
+  -e HOME=/tmp -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build -e GOFLAGS -e CGO_ENABLED=0 \
+  -v "$ROOT:/src" -v "$CACHE:/cache" \
+  -w "/src/$REL" \
+  "$GO_IMAGE" go "$@"

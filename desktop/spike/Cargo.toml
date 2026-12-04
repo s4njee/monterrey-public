@@ -1,0 +1,19 @@
+# D0 spike (desktop/plan.md): Tauri vs gpui prototypes sharing one Rust core.
+[workspace]
+resolver = "2"
+members = ["core", "tauri"]
+# gpui is its own workspace (gpui/Cargo.toml): gpui-webview needs a newer wry and
+# WebKitGTK binding than Tauri, and Cargo allows one version of a native library per lockfile.
+exclude = ["gpui"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+# The "small by construction" release profile from desktop/plan.md section 3.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

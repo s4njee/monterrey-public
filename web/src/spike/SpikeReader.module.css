@@ -1,0 +1,89 @@
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--reader-paper-bg);
+  color: var(--color-text-tertiary);
+}
+.shell[data-reader-theme='sepia'] {
+  background: var(--reader-sepia-bg);
+}
+.shell[data-reader-theme='dusk'] {
+  background: var(--reader-dusk-bg);
+}
+.shell[data-reader-theme='night'] {
+  background: var(--reader-night-bg);
+}
+
+.top {
+  display: flex;
+  gap: var(--space-s10);
+  align-items: center;
+  padding: var(--space-s16) var(--space-gutter-nav) 0;
+  font: 500 13px var(--font-sans);
+}
+.title {
+  flex: 1;
+  text-align: center;
+  font: italic 400 14px var(--font-serif);
+}
+.top select,
+.top button,
+.debug button {
+  font: 500 13px var(--font-sans);
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--color-line-button);
+  border-radius: var(--radius-control);
+  padding: 6px 10px;
+}
+
+.page {
+  flex: 1;
+  position: relative;
+  margin: var(--space-s16) var(--space-s28) 0;
+}
+
+.error {
+  margin: var(--space-s16) var(--space-gutter-nav);
+  color: var(--color-accent);
+  font: 400 14px var(--font-sans);
+}
+
+.footer {
+  padding: var(--space-s12) var(--space-gutter-page) var(--space-s16);
+  font: 400 12px var(--font-sans);
+}
+.track {
+  height: 3px;
+  background: var(--color-line);
+  border-radius: var(--radius-bar);
+  overflow: hidden;
+}
+.fill {
+  height: 100%;
+  background: var(--color-progress-soft);
+}
+.footRow {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--space-s10);
+}
+.debug textarea {
+  width: 100%;
+  font: 400 11px ui-monospace, monospace;
+  margin-top: 6px;
+}
+
+/* ts-toolkit leaves frame sizing to the host page. */
+.host {
+  position: absolute;
+  inset: 0;
+}
+
+.page :global(.readium-navigator-iframe) {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}

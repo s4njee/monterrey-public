@@ -1,0 +1,54 @@
+{
+  "$comment": "Reading settings shared by the Flutter app, the web reader and the server (backlog R2.6). Generated into app/lib/data/reading_defaults.g.dart, web/src/reader/readingDefaults.ts and server/internal/httpapi/reading_defaults.go by tools/gen_tokens.dart. Settings are stored as the values a reader chose (format v2); anything missing uses these defaults, so changing a default here reaches everyone who never changed it.",
+  "version": 2,
+  "textSize": {
+    "$comment": "Body text size per step in CSS px at the browser/OS default (16 px = 1.0). Step 4 is the design's 19 px. With no chosen size, the step closest to 19 px x the system text scale is used.",
+    "px": [13, 14, 15.5, 17, 19, 21, 23.5, 26, 29, 32.5, 36],
+    "basePx": 16,
+    "designPx": 19
+  },
+  "margins": {
+    "$comment": "Target characters per line for each margin choice (backlog R2.3).",
+    "narrow": 80,
+    "normal": 66,
+    "wide": 55
+  },
+  "defaults": {
+    "pageTheme": "auto",
+    "warmth": 0,
+    "font": "literata",
+    "layout": "paged",
+    "lineHeight": 1.65,
+    "margins": "normal",
+    "justify": true,
+    "hyphens": true,
+    "publisherStyles": false
+  },
+  "choices": {
+    "pageTheme": ["auto", "paper", "sepia", "dusk", "night"],
+    "font": ["literata", "newsreader", "sourceSerif", "atkinson", "publisher"],
+    "layout": ["paged", "scroll"],
+    "margins": ["narrow", "normal", "wide"]
+  },
+  "ranges": {
+    "warmth": [0, 1],
+    "lineHeight": [1.2, 2.2]
+  },
+  "v1": {
+    "$comment": "The M5 format (every value stored). Migration drops values equal to these defaults (never chosen) and maps the 7 size and 4 margin steps onto the v2 choices.",
+    "defaults": {
+      "pageTheme": "auto",
+      "warmth": 0,
+      "textSize": 3,
+      "font": "literata",
+      "layout": "paged",
+      "lineHeight": 1.65,
+      "margins": 1,
+      "justify": true,
+      "hyphens": true,
+      "publisherStyles": false
+    },
+    "textScales": [0.9, 1.0, 1.1, 1.1875, 1.32, 1.48, 1.68],
+    "margins": ["narrow", "normal", "wide", "wide"]
+  }
+}

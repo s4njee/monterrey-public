@@ -1,0 +1,47 @@
+[
+  {
+    "androidHref": "epub/text/chapter-2.xhtml",
+    "webHref": "epub/text/chapter-2.xhtml",
+    "sameHref": true,
+    "androidPosition": 18,
+    "webPosition": 18,
+    "androidProgression": 0,
+    "webProgression": 0
+  },
+  {
+    "androidHref": "epub/text/chapter-16.xhtml",
+    "webHref": "epub/text/chapter-16.xhtml",
+    "sameHref": true,
+    "androidPosition": 171,
+    "webPosition": 172,
+    "androidProgression": 0.75,
+    "webProgression": 0.8
+  },
+  {
+    "androidHref": "epub/text/chapter-37.xhtml",
+    "webHref": "epub/text/chapter-37.xhtml",
+    "sameHref": true,
+    "androidPosition": 384,
+    "webPosition": 385,
+    "androidProgression": 0.8947368421052632,
+    "webProgression": 0.9166666666666666
+  },
+  {
+    "androidHref": "epub/text/chapter-58.xhtml",
+    "webHref": "epub/text/chapter-58.xhtml",
+    "sameHref": true,
+    "androidPosition": 599,
+    "webPosition": 599,
+    "androidProgression": 0.5882352941176471,
+    "webProgression": 0.6190476190476191
+  },
+  {
+    "androidHref": "epub/text/chapter-81.xhtml",
+    "webHref": "epub/text/chapter-81.xhtml",
+    "sameHref": true,
+    "androidPosition": 812,
+    "webPosition": 813,
+    "androidProgression": 0.8888888888888888,
+    "webProgression": 0.9090909090909091
+  }
+]
